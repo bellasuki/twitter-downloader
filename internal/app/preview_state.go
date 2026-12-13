@@ -45,29 +45,47 @@ func (a *App) OpenPreview(row *MediaRow) {
 			a.PreviewLoading.Set(false)
 			return
 		}
-		ctx := a.thumbCtx
-		go func() {
-			img, err := a.loadThumb(ctx, urlStr)
-			if ctx.Err() != nil {
+		a.loadPreviewImageAsync(c, seq, urlStr, true)
+		return
+	}
+
+	// If the card uses netimage (row.Thumb is nil), load a sharp bounded poster in the background
+	// so the cinema stage shows a cover while buffering or when falling back on unsupported codecs.
+	if row.Thumb.Peek() == nil && row.Item.ThumbnailURL != "" {
+		a.loadPreviewImageAsync(c, seq, row.Item.ThumbnailURL, false)
+	}
+
+	// Open live GPU-accelerated native VideoPlayer (Windows Media Foundation on Windows).
+	a.loadPreviewStream(c, seq, row, v)
+}
+
+func (a *App) loadPreviewImageAsync(c *ui.Context, seq uint64, urlStr string, isPrimaryPhoto bool) {
+	ctx := a.thumbCtx
+	loader := a.loadPreviewImg
+	if loader == nil {
+		loader = a.loadThumb
+	}
+	go func() {
+		img, err := loader(ctx, urlStr)
+		if ctx.Err() != nil {
+			return
+		}
+		c.Post(func() {
+			if a.previewSeq.Load() != seq {
 				return
 			}
-			c.Post(func() {
-				if a.previewSeq.Load() != seq {
-					return
-				}
+			if isPrimaryPhoto {
 				a.PreviewLoading.Set(false)
 				if err != nil {
 					a.PreviewFallback.Set("原图预览加载失败，仍可直接下载")
 					return
 				}
+			}
+			if err == nil && img != nil {
 				a.PreviewPhoto.Set(img)
-			})
-		}()
-		return
-	}
-
-	// Open live GPU-accelerated native VideoPlayer (Windows Media Foundation on Windows).
-	a.loadPreviewStream(c, seq, row, v)
+			}
+		})
+	}()
 }
 
 // SwitchPreviewVariant reloads the preview stream when the user selects a different resolution in the modal.
@@ -185,10 +203,17 @@ func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) 
 	return "http://" + ln.Addr().String() + path, stop, nil
 }
 
-// ClosePreview closes the preview modal and frees any active video decoder resources.
+// ClosePreview closes the preview modal and frees any active video decoder and preview image resources.
 func (a *App) ClosePreview() {
 	a.PreviewOpen.Set(false)
+	a.releasePreviewResources()
+}
+
+// releasePreviewResources stops any active video stream and clears the decoded preview bitmap
+// so full-res preview memory is returned immediately when the modal closes.
+func (a *App) releasePreviewResources() {
 	a.closePreviewPlayer()
+	a.PreviewPhoto.Set(nil)
 }
 
 func (a *App) closePreviewPlayer() {

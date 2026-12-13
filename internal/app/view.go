@@ -35,10 +35,10 @@ func (a *App) View() {
 		}
 	})
 
-	// Release preview video decoder automatically whenever the preview modal closes (including Esc / outside click).
+	// Release preview video decoder and decoded preview bitmap automatically whenever the modal closes.
 	ui.Watch(func() bool { return a.PreviewOpen.Get() }, func(open, _ bool) {
 		if !open {
-			a.closePreviewPlayer()
+			a.releasePreviewResources()
 		}
 	})
 
@@ -120,7 +120,7 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorWhite))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.1.0").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+			ui.Text("v2.1.1").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 		})
 
 		// Primary view navigation pills.

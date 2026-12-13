@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/netimage"
 
 	"twitter-downloader/internal/config"
 	"twitter-downloader/internal/downloader"
@@ -175,16 +177,18 @@ type QueueRow struct {
 
 // App owns the application state, services, and reactive signals for the MyGo Native UI.
 type App struct {
-	resolver       TweetResolver
-	accountFetcher AccountMediaFetcher
-	authService    AuthService
-	dlManager      *downloader.Manager
-	gifConv        *gifconv.Converter
-	proxyRouter    *netutil.ProxyRouter
-	cfgStore       *config.Store
-	loadThumb      ThumbnailLoader
-	openVideo      VideoOpener
-	platform       PlatformHooks
+	resolver          TweetResolver
+	accountFetcher    AccountMediaFetcher
+	authService       AuthService
+	dlManager         *downloader.Manager
+	gifConv           *gifconv.Converter
+	proxyRouter       *netutil.ProxyRouter
+	cfgStore          *config.Store
+	loadThumb         ThumbnailLoader
+	loadPreviewImg    ThumbnailLoader
+	customThumbLoader bool
+	openVideo         VideoOpener
+	platform          PlatformHooks
 
 	// Top-level navigation & frameless window state.
 	ActiveTab   *ui.Signal[int] // 0 = 链接解析, 1 = 账号抓取, 2 = 下载队列
@@ -337,9 +341,21 @@ func New(opts Options) *App {
 		)
 	}
 
+	thumbClient := proxyRouter.NewHTTPClient(20 * time.Second)
+	if tr, ok := thumbClient.Transport.(http.RoundTripper); ok && tr != nil {
+		thumbClient.Transport = userAgentRoundTripper{
+			base: tr,
+			ua:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.1.1",
+		}
+	}
+
+	customThumbLoader := opts.LoadThumbnail != nil
 	loadThumb := opts.LoadThumbnail
-	if loadThumb == nil {
-		loadThumb = defaultThumbnailLoader(proxyRouter.NewHTTPClient(15 * time.Second))
+	loadPreviewImg := opts.LoadThumbnail
+	if !customThumbLoader {
+		netimage.SetClient(thumbClient)
+		loadThumb = defaultThumbnailLoader(thumbClient, 480)
+		loadPreviewImg = defaultThumbnailLoader(thumbClient, 1920)
 	}
 
 	openVid := opts.OpenVideo
@@ -373,17 +389,19 @@ func New(opts Options) *App {
 	thumbCtx, thumbStop := context.WithCancel(context.Background())
 
 	a := &App{
-		resolver:       resolver,
-		accountFetcher: accountFetcher,
-		authService:    opts.AuthService,
-		dlManager:      dlManager,
-		gifConv:        gifConverter,
-		proxyRouter:    proxyRouter,
-		cfgStore:       cfgStore,
-		loadThumb:      loadThumb,
-		openVideo:      openVid,
-		platform:       opts.Platform,
-		supportsFolder: opts.Platform.SupportsFolder || opts.Platform.PickDirectory != nil,
+		resolver:          resolver,
+		accountFetcher:    accountFetcher,
+		authService:       opts.AuthService,
+		dlManager:         dlManager,
+		gifConv:           gifConverter,
+		proxyRouter:       proxyRouter,
+		cfgStore:          cfgStore,
+		loadThumb:         loadThumb,
+		loadPreviewImg:    loadPreviewImg,
+		customThumbLoader: customThumbLoader,
+		openVideo:         openVid,
+		platform:          opts.Platform,
+		supportsFolder:    opts.Platform.SupportsFolder || opts.Platform.PickDirectory != nil,
 
 		ActiveTab:   ui.NewSignal(TabLinks),
 		IsMaximized: ui.NewSignal(false),
@@ -475,7 +493,7 @@ func DefaultOutputDir() string {
 
 // Close cancels background parsing, account fetching, preview players, thumbnail loading, and downloads.
 func (a *App) Close() {
-	a.closePreviewPlayer()
+	a.releasePreviewResources()
 
 	a.parseMu.Lock()
 	if a.parseStop != nil {
@@ -1002,11 +1020,48 @@ func buildParsedTweetEntry(tw *twitter.Tweet, defaultMaxH int, defaultGIFIdx int
 	}
 }
 
+type userAgentRoundTripper struct {
+	base http.RoundTripper
+	ua   string
+}
+
+func (u userAgentRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if clone.Header.Get("User-Agent") == "" {
+		clone.Header.Set("User-Agent", u.ua)
+	}
+	return u.base.RoundTrip(clone)
+}
+
+// thumbnailURLForCard requests Twitter/X CDN's 680px "small" variant for card thumbnails instead
+// of downloading full 4K originals. Download variant URLs are never modified.
+func thumbnailURLForCard(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Hostname(), "pbs.twimg.com") {
+		return trimmed
+	}
+	p := u.Path
+	if !strings.HasPrefix(p, "/media/") &&
+		!strings.HasPrefix(p, "/ext_tw_video_thumb/") &&
+		!strings.HasPrefix(p, "/amplify_video_thumb/") &&
+		!strings.HasPrefix(p, "/tweet_video_thumb/") {
+		return trimmed
+	}
+	q := u.Query()
+	q.Set("name", "small")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 func (a *App) fetchThumbnailAsync(c *ui.Context, row *MediaRow) {
 	if row == nil || row.Item.ThumbnailURL == "" || !row.ThumbLoaded.CompareAndSwap(false, true) {
 		return
 	}
-	urlStr := row.Item.ThumbnailURL
+	urlStr := thumbnailURLForCard(row.Item.ThumbnailURL)
 	ctx := a.thumbCtx
 	go func() {
 		img, err := a.loadThumb(ctx, urlStr)
@@ -1019,13 +1074,21 @@ func (a *App) fetchThumbnailAsync(c *ui.Context, row *MediaRow) {
 	}()
 }
 
-func defaultThumbnailLoader(client *http.Client) ThumbnailLoader {
+func defaultThumbnailLoader(client *http.Client, maxSide int) ThumbnailLoader {
+	sem := make(chan struct{}, 6)
 	return func(ctx context.Context, rawURL string) (ui.ImageSource, error) {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MyGoTwitterDownloader/2.0)")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.1.1")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -1037,6 +1100,11 @@ func defaultThumbnailLoader(client *http.Client) ThumbnailLoader {
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if err != nil {
 			return nil, err
+		}
+		if maxSide > 0 {
+			if bmp, err := ui.DecodeBitmapScaled(data, maxSide); err == nil {
+				return bmp, nil
+			}
 		}
 		return ui.DecodeImage(data)
 	}
@@ -1071,19 +1139,28 @@ func matchesFilter(t twitter.MediaType, filter int) bool {
 	}
 }
 
-// ClearParsed removes all parsed tweets and parse errors.
+// ClearParsed removes all parsed tweets and parse errors, releasing decoded thumbnails immediately.
 func (a *App) ClearParsed() {
+	for _, entry := range a.Tweets.Peek() {
+		for _, row := range entry.Rows {
+			row.Thumb.Set(nil)
+		}
+	}
 	a.Tweets.Set(nil)
 	a.ParseFailures.Set(nil)
 }
 
-// RemoveTweet removes one tweet card from the parsed list.
+// RemoveTweet removes one tweet card from the parsed list and releases its thumbnails.
 func (a *App) RemoveTweet(tweetID string) {
 	cur := a.Tweets.Peek()
 	out := make([]*ParsedTweetEntry, 0, len(cur))
 	for _, e := range cur {
 		if e.Key != tweetID {
 			out = append(out, e)
+		} else {
+			for _, row := range e.Rows {
+				row.Thumb.Set(nil)
+			}
 		}
 	}
 	a.Tweets.Set(out)

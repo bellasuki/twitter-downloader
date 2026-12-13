@@ -313,16 +313,16 @@ var (
 
 	styleAccountMediaCard = s.Of(
 		s.Width(s.Fill),
+		s.Height(s.Fill),
 		s.MinWidth(0),
-		s.Padding(11),
+		s.Padding(10),
 		s.Radius(12),
 		s.Background(colorCard2),
 		s.BorderWidth(1),
 		s.BorderColor(colorBorder),
-		s.Gap(9),
-		s.Hover(s.BorderColor(colorAccentBorder), s.Y(-2), s.Shadow(shadowLift)),
-		s.Enter(s.Opacity(0), s.Y(12), s.Scale(0.98)),
-		ui.Animate(trCard),
+		s.Justify(s.SpaceBetween),
+		s.Gap(8),
+		s.Hover(s.BorderColor(colorAccentBorder), s.Background(colorCardHover)),
 	)
 
 	styleThumbBox = s.Of(

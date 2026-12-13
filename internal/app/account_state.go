@@ -206,6 +206,9 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 
 				existing := a.AccountRows.Peek()
 				if isFirstOfFresh {
+					for _, oldRow := range existing {
+						oldRow.Thumb.Set(nil)
+					}
 					existing = nil
 				}
 				merged := make([]*MediaRow, 0, len(existing)+len(addedSnapshot))
@@ -215,9 +218,8 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 				a.AccountCursor.Set(nextCursorSnapshot)
 				a.AccountSelRev.Update(func(v int) int { return v + 1 })
 
-				for _, row := range addedSnapshot {
-					a.fetchThumbnailAsync(c, row)
-				}
+				// Thumbnails are intentionally NOT fetched eagerly here: the virtualized ui.GridView
+				// loads only visible cells on demand via netimage (128 MB LRU cap, MaxSide 420).
 
 				if isLastSnapshot {
 					a.AccountLoading.Set(false)

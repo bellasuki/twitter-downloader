@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -11,7 +12,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -621,7 +624,7 @@ func TestAccountExplorerFilterBatchAndPreview(t *testing.T) {
 
 	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
 		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-account-dark.png"))
-		tt.Scroll(ui.Point{X: 590, Y: 550}, 0, -500)
+		tt.Scroll(ui.Point{X: 590, Y: 550}, 0, 500)
 		tt.Frame()
 		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-account-bottom.png"))
 	}
@@ -908,6 +911,362 @@ func TestOneClickLoginModeFlow(t *testing.T) {
 	})
 	if authSvc.logoutCalls != 1 || !tt.HasText("登录 X") {
 		t.Fatalf("expected clean logout back to 登录 X, logoutCalls=%d texts=%q", authSvc.logoutCalls, tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects detected: %v", se)
+	}
+}
+
+func TestThumbnailURLForCardAndScaledDecoding(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "https://pbs.twimg.com/media/GhXyZ1234.jpg?name=orig",
+			want: "https://pbs.twimg.com/media/GhXyZ1234.jpg?name=small",
+		},
+		{
+			in:   "https://pbs.twimg.com/media/GhXyZ1234?format=png&name=4096x4096",
+			want: "https://pbs.twimg.com/media/GhXyZ1234?format=png&name=small",
+		},
+		{
+			in:   "https://pbs.twimg.com/ext_tw_video_thumb/123456/pu/img/abc.jpg",
+			want: "https://pbs.twimg.com/ext_tw_video_thumb/123456/pu/img/abc.jpg?name=small",
+		},
+		{
+			in:   "https://example.com/media/photo.jpg?name=orig",
+			want: "https://example.com/media/photo.jpg?name=orig",
+		},
+	}
+	for _, tc := range cases {
+		if got := thumbnailURLForCard(tc.in); got != tc.want {
+			t.Errorf("thumbnailURLForCard(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Verify defaultThumbnailLoader scales a large 2400x1600 image down to maxSide=480 (480x320)
+	// instead of holding an unscaled 15+ MB RGBA bitmap in RAM.
+	big := image.NewRGBA(image.Rect(0, 0, 2400, 1600))
+	for y := 0; y < 1600; y += 20 {
+		for x := 0; x < 2400; x += 20 {
+			big.Set(x, y, color.RGBA{R: 30, G: 140, B: 230, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, big); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(buf.Bytes())
+	}))
+	defer srv.Close()
+
+	loader := defaultThumbnailLoader(srv.Client(), 480)
+	src, err := loader(context.Background(), srv.URL+"/huge.png")
+	if err != nil {
+		t.Fatalf("defaultThumbnailLoader failed: %v", err)
+	}
+	w, h := ui.ImageSize(src)
+	if w > 480 || h > 480 || w == 0 || h == 0 {
+		t.Fatalf("expected scaled bitmap <= 480px on both sides, got %.0fx%.0f", w, h)
+	}
+}
+
+func TestAccountGridVirtualizationAnd500ItemMemoryBound(t *testing.T) {
+	const totalItems = 500
+	thumbA := makeTestThumbnail(t, 28, 72, 165)
+	thumbB := makeTestThumbnail(t, 130, 52, 105)
+	thumbC := makeTestThumbnail(t, 20, 122, 135)
+	avatar := makeTestThumbnail(t, 29, 120, 220)
+
+	tweets := make([]*twitter.Tweet, 0, totalItems)
+	for i := 0; i < totalItems; i++ {
+		id := fmt.Sprintf("%d", 2100000000000000000+int64(i))
+		mType := twitter.MediaVideo
+		variants := []twitter.Variant{
+			{URL: fmt.Sprintf("https://video.twimg.com/v/%d/1080.mp4", i), Container: "mp4", Width: 1920, Height: 1080, Bitrate: 9200000, Label: "1080p (1920×1080) · 9.2 Mbps"},
+			{URL: fmt.Sprintf("https://video.twimg.com/v/%d/720.mp4", i), Container: "mp4", Width: 1280, Height: 720, Bitrate: 2200000, Label: "720p (1280×720) · 2.2 Mbps"},
+		}
+		dur := float64(45 + (i % 90))
+		switch i % 3 {
+		case 1:
+			mType = twitter.MediaGIF
+			dur = 0
+			variants = []twitter.Variant{
+				{URL: fmt.Sprintf("https://video.twimg.com/g/%d.mp4", i), Container: "mp4", Width: 640, Height: 360, Label: "原画 MP4 (640×360)"},
+			}
+		case 2:
+			mType = twitter.MediaPhoto
+			dur = 0
+			variants = []twitter.Variant{
+				{URL: fmt.Sprintf("https://pbs.twimg.com/media/p%d.jpg?name=orig", i), Container: "jpg", Width: 4096, Height: 2730, Label: "原图 (4096×2730)"},
+			}
+		}
+		tweets = append(tweets, &twitter.Tweet{
+			ID:               id,
+			Author:           twitter.Author{Name: "MegaCreator", ScreenName: "megacreator"},
+			Text:             fmt.Sprintf("Media item #%03d — testing 500-item virtualized grid memory efficiency and smooth scrolling", i+1),
+			CreatedTimestamp: 1765500000 - int64(i*60),
+			Likes:            int64(1000 + i*17),
+			Views:            int64(25000 + i*310),
+			Media: []twitter.MediaItem{
+				{
+					ID:           fmt.Sprintf("m-%d", i),
+					TweetID:      id,
+					AuthorHandle: "megacreator",
+					Index:        1,
+					Type:         mType,
+					ThumbnailURL: fmt.Sprintf("https://pbs.twimg.com/media/item%d.jpg?name=orig", i),
+					Width:        variants[0].Width,
+					Height:       variants[0].Height,
+					DurationSec:  dur,
+					Variants:     variants,
+				},
+			},
+		})
+	}
+
+	fetcher := &mockAccountFetcher{
+		pages: map[string]*twitter.AccountMediaPage{
+			"megacreator|": {
+				Profile: &twitter.AccountProfile{
+					Name:        "MegaCreator",
+					ScreenName:  "megacreator",
+					Description: "High-volume creator with 500+ media items for virtualization benchmark",
+					AvatarURL:   "https://pbs.twimg.com/avatar/mega.jpg",
+					Followers:   285000,
+					MediaCount:  1240,
+					Verified:    true,
+				},
+				NextCursor: "cursor-next-500",
+				Tweets:     tweets,
+			},
+		},
+	}
+
+	var thumbRequests atomic.Int64
+	application := New(Options{
+		AccountFetcher: fetcher,
+		OutputDir:      t.TempDir(),
+		LoadThumbnail: func(_ context.Context, rawURL string) (ui.ImageSource, error) {
+			if strings.Contains(rawURL, "avatar") {
+				return avatar, nil
+			}
+			n := thumbRequests.Add(1)
+			switch n % 3 {
+			case 1:
+				return thumbA, nil
+			case 2:
+				return thumbB, nil
+			default:
+				return thumbC, nil
+			}
+		},
+		OpenVideo: func(string) (*ui.VideoPlayer, error) {
+			return nil, video.ErrUnsupported
+		},
+		Platform: PlatformHooks{
+			CustomChrome:   true,
+			SupportsFolder: true,
+			MinimizeWindow: func() {},
+			ToggleMaximize: func() bool { return false },
+			CloseWindow:    func() {},
+		},
+	})
+
+	tt := ui.NewTester(application.View, 1180, 780)
+	defer tt.Close()
+
+	if err := tt.Click("账号抓取"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	application.AccountInput.Set("@megacreator")
+	tt.Frame()
+	if err := tt.Click("抓取媒体"); err != nil {
+		t.Fatal(err)
+	}
+
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return !application.AccountLoading.Peek() && len(application.AccountRows.Peek()) == totalItems
+	})
+	// Let visible viewport thumbnails finish landing on the UI thread.
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return thumbRequests.Load() >= 3 && application.AccountRows.Peek()[0].Thumb.Peek() != nil
+	})
+	for i := 0; i < 6; i++ {
+		tt.Frame()
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	beforeScroll := thumbRequests.Load()
+	if beforeScroll == 0 || beforeScroll >= 40 {
+		t.Fatalf("expected virtualized GridView to load only visible+overscan cells out of %d, got %d thumbnail requests", totalItems, beforeScroll)
+	}
+
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v211-account-500-dark.png"))
+		application.DarkMode.Set(1)
+		tt.Frame()
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v211-account-500-light.png"))
+		application.DarkMode.Set(2)
+		tt.Frame()
+	}
+
+	// Scroll down several rows and confirm new cells load lazily on demand.
+	for i := 0; i < 5; i++ {
+		tt.Scroll(ui.Point{X: 590, Y: 540}, 0, 420)
+		tt.Frame()
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return thumbRequests.Load() > beforeScroll
+	})
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v211-account-500-scrolled.png"))
+	}
+	afterScroll := thumbRequests.Load()
+	if afterScroll >= 100 {
+		t.Fatalf("expected lazy scroll to keep thumbnail requests bounded far below %d, got %d", totalItems, afterScroll)
+	}
+
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	const maxHeapBytes = 64 << 20
+	if ms.HeapAlloc > maxHeapBytes {
+		t.Fatalf("500-item virtualized grid HeapAlloc = %d MB, exceeds %d MB budget", ms.HeapAlloc>>20, maxHeapBytes>>20)
+	}
+	t.Logf("500-item grid verified: initial thumb loads=%d, after scroll=%d, HeapAlloc=%d MB", beforeScroll, afterScroll, ms.HeapAlloc>>20)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects detected: %v", se)
+	}
+}
+
+func TestAccountGridNetImageProductionPath(t *testing.T) {
+	// Serve real PNG thumbnails from a local httptest server with LoadThumbnail == nil
+	// to test the production netimage.Image + ProxyRouter + lazy preview poster & cleanup path.
+	img := image.NewRGBA(image.Rect(0, 0, 800, 450))
+	for y := 0; y < 450; y++ {
+		for x := 0; x < 800; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(30 + x/8), G: uint8(70 + y/4), B: 185, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := pngBuf.Bytes()
+
+	var httpHits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		httpHits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer srv.Close()
+
+	const nItems = 60
+	tweets := make([]*twitter.Tweet, 0, nItems)
+	for i := 0; i < nItems; i++ {
+		id := fmt.Sprintf("%d", 2200000000000000000+int64(i))
+		tweets = append(tweets, &twitter.Tweet{
+			ID:     id,
+			Author: twitter.Author{Name: "NetImageUser", ScreenName: "netimguser"},
+			Text:   fmt.Sprintf("Production netimage item %d", i+1),
+			Media: []twitter.MediaItem{
+				{
+					ID:           fmt.Sprintf("ni-%d", i),
+					TweetID:      id,
+					AuthorHandle: "netimguser",
+					Index:        1,
+					Type:         twitter.MediaVideo,
+					ThumbnailURL: fmt.Sprintf("%s/thumb-%d.png", srv.URL, i),
+					Width:        1920,
+					Height:       1080,
+					DurationSec:  30,
+					Variants: []twitter.Variant{
+						{URL: fmt.Sprintf("%s/v-%d.mp4", srv.URL, i), Container: "mp4", Width: 1920, Height: 1080, Label: "1080p (1920×1080)"},
+					},
+				},
+			},
+		})
+	}
+
+	fetcher := &mockAccountFetcher{
+		pages: map[string]*twitter.AccountMediaPage{
+			"netimguser|": {
+				Profile: &twitter.AccountProfile{Name: "NetImageUser", ScreenName: "netimguser"},
+				Tweets:  tweets,
+			},
+		},
+	}
+
+	application := New(Options{
+		AccountFetcher: fetcher,
+		ProxyRouter:    netutil.NewProxyRouter(netutil.ProxyDirect, ""),
+		OutputDir:      t.TempDir(),
+		OpenVideo: func(string) (*ui.VideoPlayer, error) {
+			return nil, video.ErrUnsupported
+		},
+		Platform: PlatformHooks{
+			CustomChrome:   true,
+			SupportsFolder: true,
+		},
+	})
+
+	tt := ui.NewTester(application.View, 1180, 780)
+	defer tt.Close()
+
+	if err := tt.Click("账号抓取"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	application.AccountInput.Set("@netimguser")
+	tt.Frame()
+	if err := tt.Click("抓取媒体"); err != nil {
+		t.Fatal(err)
+	}
+
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return !application.AccountLoading.Peek() && len(application.AccountRows.Peek()) == nItems
+	})
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return httpHits.Load() >= 3
+	})
+	for i := 0; i < 6; i++ {
+		tt.Frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	hits := httpHits.Load()
+	if hits >= 35 {
+		t.Fatalf("expected production netimage + GridView to fetch only visible cells out of %d, got %d HTTP hits", nItems, hits)
+	}
+
+	// OpenPreview on a video row whose row.Thumb is nil must lazily load PreviewPhoto
+	// and release it back to nil when ClosePreview is called.
+	if err := tt.Click("预览"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return application.PreviewOpen.Peek() && application.PreviewPhoto.Peek() != nil
+	})
+	if err := tt.Click("关闭预览"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if application.PreviewPhoto.Peek() != nil {
+		t.Fatalf("expected PreviewPhoto to be released to nil after ClosePreview")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

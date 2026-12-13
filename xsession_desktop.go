@@ -166,6 +166,9 @@ const xPreloadJS = `(function() {
       pauseMedia();
       const out = state.events.filter(function(e) { return e.seq > sinceSeq; });
       const last = out.length > 0 ? out[out.length - 1].seq : sinceSeq;
+      if (out.length > 0) {
+        state.events = state.events.filter(function(e) { return e.seq > last; });
+      }
       return JSON.stringify({
         seq: last,
         url: location.href,

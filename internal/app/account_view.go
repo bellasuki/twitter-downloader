@@ -8,13 +8,14 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/netimage"
 
 	"twitter-downloader/internal/twitter"
 )
 
 // accountWorkspace renders the Account Media Explorer tab:
 // account lookup bar, profile banner card, multi-dimensional filter/sort/selection toolbar,
-// responsive animated media grid with preview overlays, and cursor pagination.
+// virtualized media grid (ui.GridView + netimage 128 MB LRU cache) with preview overlays, and pagination.
 func (a *App) accountWorkspace(compact bool) {
 	filtered := ui.NewMemoFunc(func() []*MediaRow {
 		return a.FilteredAccountRows()
@@ -110,8 +111,8 @@ func (a *App) accountWorkspace(compact bool) {
 			a.accountProfileCard()
 		})
 
-		// Main account results panel (filter/sort toolbar + scrollable cards grid + Load More).
-		ui.Column().Style(stylePaneCard, s.Grow(1)).Children(func() {
+		// Main account results panel (filter/sort toolbar + virtualized GridView + pinned pagination footer).
+		ui.Column().Style(stylePaneCard, s.Grow(1), s.MinHeight(0)).Children(func() {
 			// Multi-dimensional filter & sort toolbar.
 			ui.Column().Style(
 				s.Width(s.Fill),
@@ -189,73 +190,20 @@ func (a *App) accountWorkspace(compact bool) {
 				})
 			})
 
-			// Responsive CSS Grid so cards stay uniform width and orphan cards on the last row never stretch.
-			c := ui.Current()
-			gridCols := ui.NewMemo(func() s.TrackList {
-				w := c.Size().Get().Width
-				switch {
-				case w >= 1420:
-					return s.Repeat(4, s.Fr(1))
-				case w >= 980:
-					return s.Repeat(3, s.Fr(1))
-				case w >= 660:
-					return s.Repeat(2, s.Fr(1))
-				default:
-					return s.Repeat(1, s.Fr(1))
-				}
-			})
-
-			// Media card grid / empty state.
+			// Virtualized media grid: only mounts visible viewport rows (+2 overscan), keeping RAM flat even at 500+ items.
 			ui.Show(func() bool { return len(filtered.Get()) > 0 }, func() {
-				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(12)).Children(func() {
-						ui.Box().Style(
-							s.Width(s.Fill),
-							s.Columns(gridCols),
-							s.Gap(12),
-							s.Align(s.Start),
-						).Children(func() {
-							ui.For(filtered, func(r *MediaRow) string { return r.Key }, func(r *MediaRow) {
-								a.accountMediaCard(r)
-							})
-						})
-
-						// Bottom pagination controls right below the last row so users never miss older pages.
-						ui.Show(func() bool { return a.AccountCursor.Get() != "" }, func() {
-							ui.Row().Style(
-								s.Width(s.Fill),
-								s.Padding(4, 0, 8, 0),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Wrap(true),
-								s.Gap(10),
-							).Children(func() {
-								ui.ButtonBase().Label("加载下一页").Style(styleActionGhost).
-									Disabled(a.AccountMoreBusy).
-									OnClick(a.LoadMoreAccountMedia).
-									Children(func() {
-										ui.Text(func() string {
-											if a.AccountMoreBusy.Get() {
-												return "正在加载下一页…"
-											}
-											return "加载下一页"
-										})
-									})
-								ui.ButtonBase().Label("连续多抓 3 页").Style(styleActionPrimary).
-									Disabled(a.AccountMoreBusy).
-									OnClick(func() { a.LoadMoreAccountPages(3) }).
-									Children(func() {
-										ui.Text(func() string {
-											if a.AccountMoreBusy.Get() {
-												return "正在连续抓取…"
-											}
-											return "连续多抓 3 页"
-										})
-									})
-							})
-						})
-					})
-				})
+				ui.GridView(filtered, func(r *MediaRow) string { return r.Key }, func(r *MediaRow, _ ui.ListRow) {
+					a.accountMediaCard(r)
+				}).
+					CellSize(320, 344).
+					Label("账号媒体列表").
+					Style(
+						s.Width(s.Fill),
+						s.Grow(1),
+						s.MinHeight(0),
+						s.Padding(6),
+						s.Gap(0),
+					)
 			}, func() {
 				ui.Column().Style(styleEmptyBox).Children(func() {
 					ui.Box().Style(s.Width(46), s.Height(46), s.Radius(12), s.Background(colorBrandSoft), s.TextColor(colorBrandFg), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
@@ -273,6 +221,50 @@ func (a *App) accountWorkspace(compact bool) {
 						}
 						return "输入任意公开 X / Twitter 用户名即可浏览媒体墙、在线播放预览并按筛选条件批量下载"
 					}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
+				})
+			})
+
+			// Pinned pagination footer bar so users can always load older pages even with 500+ items loaded.
+			ui.Show(func() bool { return a.AccountCursor.Get() != "" }, func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(8, 14),
+					s.Background(colorCard2),
+					s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(colorBorder),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Wrap(true),
+					s.Gap(8),
+				).Children(func() {
+					ui.Text(func() string {
+						return fmt.Sprintf("已加载 %d 项（已启用视口虚拟化 + 按需缩略图）· 还有更多历史", len(a.AccountRows.Get()))
+					}).Style(styleMetaText)
+
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.ButtonBase().Label("加载下一页").Style(styleActionGhost).
+							Disabled(a.AccountMoreBusy).
+							OnClick(a.LoadMoreAccountMedia).
+							Children(func() {
+								ui.Text(func() string {
+									if a.AccountMoreBusy.Get() {
+										return "正在加载下一页…"
+									}
+									return "加载下一页"
+								})
+							})
+						ui.ButtonBase().Label("连续多抓 3 页").Style(styleActionPrimary).
+							Disabled(a.AccountMoreBusy).
+							OnClick(func() { a.LoadMoreAccountPages(3) }).
+							Children(func() {
+								ui.Text(func() string {
+									if a.AccountMoreBusy.Get() {
+										return "正在连续抓取…"
+									}
+									return "连续多抓 3 页"
+								})
+							})
+					})
 				})
 			})
 		})
@@ -390,96 +382,111 @@ func (a *App) accountMediaCard(row *MediaRow) {
 		styleAccountMediaCard,
 		s.When(row.Selected, s.BorderColor(colorBrandBg)),
 	).Children(func() {
-		// Top row: selection checkbox + type/resolution pills + engagement stats.
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Checkbox(row.Selected, "").Label("选择媒体").OnChange(func() {
-					a.AccountSelRev.Update(func(v int) int { return v + 1 })
+		// Upper block: metadata bar, 16:9 bounded thumbnail, and caption snippet.
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			// Top row: selection checkbox + type/resolution pills + engagement stats.
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Checkbox(row.Selected, "").Label("选择媒体").OnChange(func() {
+						a.AccountSelRev.Update(func(v int) int { return v + 1 })
+					})
+					ui.Text(m.Type.DisplayLabel()).Style(stylePill, s.Background(pillBg), s.TextColor(pillFg))
+					if res := m.ResolutionText(); res != "" {
+						ui.Text(res).Style(styleMetaText)
+					}
 				})
-				ui.Text(m.Type.DisplayLabel()).Style(stylePill, s.Background(pillBg), s.TextColor(pillFg))
-				if res := m.ResolutionText(); res != "" {
-					ui.Text(res).Style(styleMetaText)
-				}
-			})
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				if row.Likes > 0 {
-					ui.Text("♥ " + twitter.FormatCount(row.Likes)).Style(styleMetaText)
-				}
-				if row.Views > 0 {
-					ui.Text("▶ " + twitter.FormatCount(row.Views)).Style(styleMetaText)
-				}
-			})
-		})
-
-		// Large 16:9 interactive preview thumbnail with floating Play & Duration overlays.
-		ui.Box().Group().OnClick(func() { a.OpenPreview(row) }).
-			Tooltip("点击播放 / 预览").
-			Style(
-				s.Width(s.Fill),
-				s.Height(176),
-				s.Radius(9),
-				s.Background(colorSubtle),
-				s.Overflow(s.Clip),
-				s.Position(s.Relative),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-			ui.Show(func() bool { return row.Thumb.Get() != nil }, func() {
-				ui.Image(row.Thumb).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(176))
-			}, func() {
-				ui.Text("加载封面中…").Style(styleMetaText)
-			})
-
-			// Centered bouncy play overlay.
-			ui.Box().Style(
-				s.Position(s.Absolute),
-				s.Insets(0),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-			).Children(func() {
-				ui.Box().Style(
-					s.Width(42),
-					s.Height(42),
-					s.Radius(999),
-					s.Background(colorScrim),
-					s.TextColor(colorWhite),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.GroupHover(s.Scale(1.14), s.Background(colorBrandBg)),
-					ui.Animate(trBouncy),
-				).Children(func() {
-					if m.Type == twitter.MediaPhoto {
-						ui.Icon(iconEye).Style(s.Width(18), s.Height(18))
-					} else {
-						ui.Icon(iconPlay).Style(s.Width(17), s.Height(17))
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					if row.Likes > 0 {
+						ui.Text("♥ " + twitter.FormatCount(row.Likes)).Style(styleMetaText)
+					}
+					if row.Views > 0 {
+						ui.Text("▶ " + twitter.FormatCount(row.Views)).Style(styleMetaText)
 					}
 				})
 			})
 
-			// Bottom-right duration badge for videos.
-			if dur := m.DurationText(); dur != "" {
+			// Interactive 16:9 preview thumbnail backed by MyGo's LRU-bounded netimage cache
+			// (MaxSide 420, 128 MB hard RAM cap, auto-cancels when scrolled offscreen).
+			ui.Box().Group().OnClick(func() { a.OpenPreview(row) }).
+				Tooltip("点击播放 / 预览").
+				Style(
+					s.Width(s.Fill),
+					s.Height(152),
+					s.Radius(9),
+					s.Background(colorSubtle),
+					s.Overflow(s.Clip),
+					s.Position(s.Relative),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+				).Children(func() {
+				if !a.customThumbLoader && m.ThumbnailURL != "" {
+					netimage.Image(thumbnailURLForCard(m.ThumbnailURL), netimage.Options{
+						MaxSide:     420,
+						Fit:         ui.Cover,
+						Placeholder: colorSubtle,
+					}).Style(s.Width(s.Fill), s.Height(152), s.Position(s.Relative))
+				} else {
+					if m.ThumbnailURL != "" {
+						a.fetchThumbnailAsync(ui.Current(), row)
+					}
+					ui.Show(func() bool { return row.Thumb.Get() != nil }, func() {
+						ui.Image(row.Thumb).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(152))
+					}, func() {
+						ui.Text("加载封面中…").Style(styleMetaText)
+					})
+				}
+
+				// Centered bouncy play overlay.
 				ui.Box().Style(
 					s.Position(s.Absolute),
-					s.Bottom(8),
-					s.Right(8),
-					s.Padding(2, 7),
-					s.Radius(6),
-					s.Background(colorScrim),
-					s.TextColor(colorWhite),
+					s.Insets(0),
+					s.Align(s.Center),
+					s.Justify(s.Center),
 				).Children(func() {
-					ui.Text(dur).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colorWhite))
+					ui.Box().Style(
+						s.Width(42),
+						s.Height(42),
+						s.Radius(999),
+						s.Background(colorScrim),
+						s.TextColor(colorWhite),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.GroupHover(s.Scale(1.14), s.Background(colorBrandBg)),
+						ui.Animate(trBouncy),
+					).Children(func() {
+						if m.Type == twitter.MediaPhoto {
+							ui.Icon(iconEye).Style(s.Width(18), s.Height(18))
+						} else {
+							ui.Icon(iconPlay).Style(s.Width(17), s.Height(17))
+						}
+					})
 				})
+
+				// Bottom-right duration badge for videos.
+				if dur := m.DurationText(); dur != "" {
+					ui.Box().Style(
+						s.Position(s.Absolute),
+						s.Bottom(8),
+						s.Right(8),
+						s.Padding(2, 7),
+						s.Radius(6),
+						s.Background(colorScrim),
+						s.TextColor(colorWhite),
+					).Children(func() {
+						ui.Text(dur).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colorWhite))
+					})
+				}
+			})
+
+			// Tweet caption preview (clamped to 2 lines so card height stays deterministic).
+			if row.TweetText != "" {
+				ui.Text(row.TweetText).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(2))
 			}
 		})
 
-		// Tweet caption preview.
-		if row.TweetText != "" {
-			ui.Text(row.TweetText).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(2))
-		}
-
-		// Quality / GIF format selector + action buttons.
+		// Quality / GIF format selector + action buttons pinned to card bottom.
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(6)).Children(func() {
 			switch m.Type {
 			case twitter.MediaVideo:
