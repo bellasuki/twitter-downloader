@@ -718,6 +718,8 @@ type mockAuthService struct {
 	openCalls   int
 	logoutCalls int
 	mediaPage   *twitter.AccountMediaPage
+	pages       map[string]*twitter.AccountMediaPage
+	pageErrs    map[string]error
 	authTweet   *twitter.Tweet
 }
 
@@ -748,9 +750,19 @@ func (m *mockAuthService) Logout(context.Context) error {
 	return nil
 }
 func (m *mockAuthService) SyncProxy() error { return nil }
-func (m *mockAuthService) FetchAccountMedia(_ context.Context, _, _ string, _ int) (*twitter.AccountMediaPage, error) {
+func (m *mockAuthService) FetchAccountMedia(_ context.Context, _, cursor string, _ int) (*twitter.AccountMediaPage, error) {
 	if !m.loggedIn {
 		return nil, ErrAuthExpired
+	}
+	if m.pageErrs != nil {
+		if err, ok := m.pageErrs[cursor]; ok && err != nil {
+			return nil, err
+		}
+	}
+	if m.pages != nil {
+		if p, ok := m.pages[cursor]; ok {
+			return p, nil
+		}
 	}
 	return m.mediaPage, nil
 }
@@ -1267,6 +1279,196 @@ func TestAccountGridNetImageProductionPath(t *testing.T) {
 	tt.Frame()
 	if application.PreviewPhoto.Peek() != nil {
 		t.Fatalf("expected PreviewPhoto to be released to nil after ClosePreview")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects detected: %v", se)
+	}
+}
+
+func TestLoggedInAccountPaginationEndAndRateLimit(t *testing.T) {
+	thumb := makeTestThumbnail(t, 45, 95, 180)
+	prof := &twitter.AccountProfile{
+		Name:       "Creator",
+		ScreenName: "linsivvi303",
+		MediaCount: 1904,
+		Verified:   true,
+	}
+	tw1 := &twitter.Tweet{
+		ID:     "21001",
+		Source: "X 登录态",
+		Author: twitter.Author{Name: "Creator", ScreenName: "linsivvi303"},
+		Text:   "First video item",
+		Media: []twitter.MediaItem{
+			{
+				ID:           "m21001",
+				TweetID:      "21001",
+				AuthorHandle: "linsivvi303",
+				Index:        1,
+				Type:         twitter.MediaVideo,
+				ThumbnailURL: "https://pbs.twimg.com/thumb/21001.jpg",
+				Width:        1080,
+				Height:       1920,
+				DurationSec:  30,
+				Variants: []twitter.Variant{
+					{URL: "https://video.twimg.com/v/21001.mp4", Container: "mp4", Width: 1080, Height: 1920, Label: "1080p (1080×1920)"},
+				},
+			},
+		},
+	}
+	tw2 := &twitter.Tweet{
+		ID:     "21002",
+		Source: "X 登录态",
+		Author: twitter.Author{Name: "Creator", ScreenName: "linsivvi303"},
+		Text:   "Final video item after duplicate page",
+		Media: []twitter.MediaItem{
+			{
+				ID:           "m21002",
+				TweetID:      "21002",
+				AuthorHandle: "linsivvi303",
+				Index:        1,
+				Type:         twitter.MediaVideo,
+				ThumbnailURL: "https://pbs.twimg.com/thumb/21002.jpg",
+				Width:        1080,
+				Height:       1920,
+				DurationSec:  45,
+				Variants: []twitter.Variant{
+					{URL: "https://video.twimg.com/v/21002.mp4", Container: "mp4", Width: 1080, Height: 1920, Label: "1080p (1080×1920)"},
+				},
+			},
+		},
+	}
+
+	tw3 := &twitter.Tweet{
+		ID:     "21003",
+		Source: "X 登录态",
+		Author: twitter.Author{Name: "Creator", ScreenName: "linsivvi303"},
+		Text:   "Third video item before timeline end",
+		Media: []twitter.MediaItem{
+			{
+				ID:           "m21003",
+				TweetID:      "21003",
+				AuthorHandle: "linsivvi303",
+				Index:        1,
+				Type:         twitter.MediaVideo,
+				ThumbnailURL: "https://pbs.twimg.com/thumb/21003.jpg",
+				Width:        1080,
+				Height:       1920,
+				DurationSec:  52,
+				Variants: []twitter.Variant{
+					{URL: "https://video.twimg.com/v/21003.mp4", Container: "mp4", Width: 1080, Height: 1920, Label: "1080p (1080×1920)"},
+				},
+			},
+		},
+	}
+
+	authSvc := &mockAuthService{
+		available:  true,
+		loggedIn:   true,
+		screenName: "clearis",
+		pages: map[string]*twitter.AccountMediaPage{
+			"": {
+				Profile:    prof,
+				Tweets:     []*twitter.Tweet{tw1},
+				NextCursor: "wv|linsivvi303|1",
+			},
+			// Duplicate-only page that still advances cursor to page 2.
+			"wv|linsivvi303|1": {
+				Profile:    prof,
+				Tweets:     []*twitter.Tweet{tw1},
+				NextCursor: "wv|linsivvi303|2",
+			},
+			"wv|linsivvi303|2": {
+				Profile:    prof,
+				Tweets:     []*twitter.Tweet{tw2},
+				NextCursor: "wv|linsivvi303|3",
+			},
+			"wv|linsivvi303|3": {
+				Profile:    prof,
+				Tweets:     []*twitter.Tweet{tw3},
+				NextCursor: "wv|linsivvi303|4",
+			},
+			// True end of timeline: empty tweets and empty cursor.
+			"wv|linsivvi303|4": {
+				Profile:    prof,
+				Tweets:     nil,
+				NextCursor: "",
+			},
+		},
+		pageErrs: map[string]error{
+			"wv|linsivvi303|1": errors.New("触发 X 接口频控（HTTP 429），请等待 1–2 分钟后点击「加载下一页」继续抓取"),
+		},
+	}
+
+	application := New(Options{
+		AccountFetcher: &mockAccountFetcher{pages: map[string]*twitter.AccountMediaPage{}},
+		AuthService:    authSvc,
+		OutputDir:      t.TempDir(),
+		LoadThumbnail: func(_ context.Context, _ string) (ui.ImageSource, error) {
+			return thumb, nil
+		},
+		Platform: PlatformHooks{CustomChrome: true, SupportsFolder: true},
+	})
+	application.AuthLoggedIn.Set(true)
+	application.AuthScreenName.Set("clearis")
+
+	tt := ui.NewTester(application.View, 1180, 780)
+	defer tt.Close()
+
+	if err := tt.Click("账号抓取"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	application.AccountInput.Set("@linsivvi303")
+	tt.Frame()
+	if err := tt.Click("抓取媒体"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.AccountLoading.Peek() && len(application.AccountRows.Peek()) == 1 && application.AccountCursor.Peek() == "wv|linsivvi303|1"
+	})
+
+	// 1. Transient HTTP 429 must preserve AccountCursor and never display guest-mode text.
+	if err := tt.Click("加载更多"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.AccountMoreBusy.Peek() && tt.HasText("加载下一页暂未成功")
+	})
+	if got := application.AccountCursor.Peek(); got != "wv|linsivvi303|1" {
+		t.Fatalf("expected AccountCursor preserved on HTTP 429, got %q", got)
+	}
+	if tt.HasText("免登录") {
+		t.Fatalf("logged-in mode must never show guest-limit message on 429: texts=%q", tt.Texts())
+	}
+
+	// 2. Clear transient 429 error and click "多抓 3 页": must skip duplicate page 1 -> fetch tw2 & tw3.
+	delete(authSvc.pageErrs, "wv|linsivvi303|1")
+	if err := tt.Click("多抓 3 页"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.AccountMoreBusy.Peek() && len(application.AccountRows.Peek()) == 3
+	})
+	if got := application.AccountCursor.Peek(); got != "wv|linsivvi303|4" {
+		t.Fatalf("expected cursor to advance to wv|linsivvi303|4, got %q", got)
+	}
+
+	// 3. Final page returns empty cursor: must show logged-in end-of-history message (never "免登录").
+	if err := tt.Click("加载更多"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.AccountMoreBusy.Peek() && application.AccountCursor.Peek() == ""
+	})
+	if !tt.HasText("已到达 @linsivvi303 账号媒体历史末尾") || !tt.HasText("已加载全部可访问历史媒体") {
+		t.Fatalf("expected logged-in end-of-history toast and footer, got texts=%q", tt.Texts())
+	}
+	if tt.HasText("已到达当前可免登录抓取的末尾") || tt.HasText("已到达免登录抓取末尾") {
+		t.Fatalf("logged-in mode must never show guest-limit text at end of timeline: texts=%q", tt.Texts())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

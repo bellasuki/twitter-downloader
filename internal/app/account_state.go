@@ -116,6 +116,8 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 		cursor := startCursor
 		totalAdded := 0
 		pagesFetched := 0
+		consecutiveEmpty := 0
+		fellBackToGuest := false
 
 		for pageIdx := 0; pageIdx < maxPages; pageIdx++ {
 			isFirstOfFresh := isFresh && pageIdx == 0
@@ -145,6 +147,7 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 						page = fb
 						err = nil
 						useAuth = false
+						fellBackToGuest = true
 					}
 				}
 			} else {
@@ -154,6 +157,7 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 				return
 			}
 			if err != nil {
+				errMsg := err.Error()
 				c.Post(func() {
 					if a.accountSeq.Load() != seq {
 						return
@@ -161,10 +165,15 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 					a.AccountLoading.Set(false)
 					a.AccountMoreBusy.Set(false)
 					if pagesFetched == 0 {
-						a.AccountError.Set(err.Error())
-						showErrorToast(c, "抓取账号失败", err.Error())
+						if isFresh {
+							a.AccountError.Set(errMsg)
+							showErrorToast(c, "抓取账号失败", errMsg)
+						} else {
+							// Keep existing AccountCursor intact so the user can retry after rate limit or hiccup.
+							showErrorToast(c, "加载下一页暂未成功", errMsg)
+						}
 					} else {
-						showToast(c, fmt.Sprintf("已加载 %d 页共新增 %d 个媒体项（后续分页暂不可用）", pagesFetched, totalAdded))
+						showToast(c, fmt.Sprintf("已加载 %d 页共新增 %d 个媒体项（%s）", pagesFetched, totalAdded, errMsg))
 					}
 				})
 				return
@@ -182,15 +191,25 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 			}
 			totalAdded += len(added)
 			pagesFetched++
-			nextCursor := page.NextCursor
-			hasMore := nextCursor != "" && nextCursor != cursor && len(added) > 0
-			isLast := pageIdx == maxPages-1 || !hasMore
+			if len(added) == 0 {
+				consecutiveEmpty++
+			} else {
+				consecutiveEmpty = 0
+			}
+
+			nextCursor := strings.TrimSpace(page.NextCursor)
+			cursorAdvanced := nextCursor != "" && nextCursor != cursor
+			// Allow skipping up to 2 consecutive duplicate/empty pages if X returned a newer cursor.
+			canContinue := cursorAdvanced && (len(added) > 0 || consecutiveEmpty < 2)
+			isLast := pageIdx == maxPages-1 || !canContinue
 
 			profSnapshot := page.Profile
 			addedSnapshot := added
 			nextCursorSnapshot := nextCursor
 			isLastSnapshot := isLast
 			totalAddedSnapshot := totalAdded
+			usedAuthSnapshot := useAuth
+			fellBackSnapshot := fellBackToGuest
 
 			c.Post(func() {
 				if a.accountSeq.Load() != seq {
@@ -224,12 +243,21 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 				if isLastSnapshot {
 					a.AccountLoading.Set(false)
 					a.AccountMoreBusy.Set(false)
-					if totalAddedSnapshot > 0 {
+					switch {
+					case totalAddedSnapshot > 0 && fellBackSnapshot:
+						showToast(c, fmt.Sprintf("登录态抓取超时，已暂用免登录模式抓取 %d 项（可重试抓取以恢复登录态）", totalAddedSnapshot))
+					case totalAddedSnapshot > 0:
 						showToast(c, fmt.Sprintf("已抓取 @%s 新增 %d 个媒体项（当前共 %d 项）", handle, totalAddedSnapshot, len(merged)))
-					} else if isFresh {
+					case isFresh:
 						a.AccountError.Set("该账号近期未找到公开的视频、GIF 或图片媒体")
-					} else {
-						showToast(c, "已到达当前可免登录抓取的末尾")
+					case usedAuthSnapshot && nextCursorSnapshot == "":
+						showToast(c, fmt.Sprintf("已到达 @%s 账号媒体历史末尾（共抓取 %d 项；已删除或不可见推文不会计入）", handle, len(merged)))
+					case usedAuthSnapshot:
+						showToast(c, "本页未发现新增媒体（已跳过重复项），可继续点击「加载下一页」")
+					case nextCursorSnapshot == "":
+						showToast(c, fmt.Sprintf("已到达当前免登录可抓取末尾（共 %d 项）；如需加载更多历史，请点击顶部「登录 X」", len(merged)))
+					default:
+						showToast(c, "本页未发现新增媒体，可继续尝试加载或登录 X 抓取完整历史")
 					}
 				}
 			})

@@ -28,7 +28,7 @@ func TestMainAppViewAndMenu(t *testing.T) {
 	tt := ui.NewTester(application.View, 1180, 780)
 	defer tt.Close()
 
-	for _, want := range []string{"XFlow", "v2.1.1", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
+	for _, want := range []string{"XFlow", "v2.1.2", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected %q in view, got texts: %q", want, tt.Texts())
 		}
@@ -53,5 +53,17 @@ func TestMainAppViewAndMenu(t *testing.T) {
 	}
 	if se := tt.StaticEffects(); len(se) > 0 {
 		t.Errorf("static effects detected: %v", se)
+	}
+}
+
+func TestIsGraphQLRateLimited(t *testing.T) {
+	if !isGraphQLRateLimited(`{"errors":[{"message":"Rate limit exceeded","code":88}]}`) {
+		t.Error("expected code 88 payload to be detected as rate limited")
+	}
+	if !isGraphQLRateLimited(`{"errors":[{"code": 88}]}`) {
+		t.Error("expected spaced code 88 payload to be detected as rate limited")
+	}
+	if isGraphQLRateLimited(`{"data":{"user":{"result":{}}}}`) {
+		t.Error("normal GraphQL payload should not be flagged as rate limited")
 	}
 }

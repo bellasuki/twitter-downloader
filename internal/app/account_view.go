@@ -224,7 +224,7 @@ func (a *App) accountWorkspace(compact bool) {
 				})
 			})
 
-			// Pinned pagination footer bar so users can always load older pages even with 500+ items loaded.
+			// Pinned pagination footer bar: shows Load More buttons while cursor exists, or clear end-of-history status once reached.
 			ui.Show(func() bool { return a.AccountCursor.Get() != "" }, func() {
 				ui.Row().Style(
 					s.Width(s.Fill),
@@ -264,6 +264,37 @@ func (a *App) accountWorkspace(compact bool) {
 									return "连续多抓 3 页"
 								})
 							})
+					})
+				})
+			}, func() {
+				ui.Show(func() bool { return len(a.AccountRows.Get()) > 0 }, func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(8, 14),
+						s.Background(colorCard2),
+						s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(colorBorder),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Wrap(true),
+						s.Gap(8),
+					).Children(func() {
+						ui.Text(func() string {
+							n := len(a.AccountRows.Get())
+							if a.AuthLoggedIn.Get() {
+								return fmt.Sprintf("已加载全部可访问历史媒体（共 %d 项；部分已删除或不可见推文不会计入）", n)
+							}
+							return fmt.Sprintf("已到达免登录抓取末尾（共 %d 项）· 登录后可解锁完整历史", n)
+						}).Style(styleMetaText)
+
+						ui.Show(func() bool { return !a.AuthLoggedIn.Get() }, func() {
+							ui.ButtonBase().Label("登录 X 解锁更多").Style(styleChipBtn, s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg)).
+								OnClick(a.HandleAuthButtonClick).
+								Children(func() {
+									ui.Icon(iconLogin).Style(s.Width(11), s.Height(11))
+									ui.Text("一键登录 X 解锁更多")
+								})
+						})
 					})
 				})
 			})

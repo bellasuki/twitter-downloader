@@ -148,6 +148,38 @@ const xPreloadJS = `(function() {
     return false;
   }
 
+  function clickRetry() {
+    try {
+      const candidates = document.querySelectorAll('[data-testid="primaryColumn"] button, [data-testid="primaryColumn"] [role="button"]');
+      for (const el of candidates) {
+        const txt = (el.innerText || '').trim();
+        if (/^(Retry|Try again|重试|再试一次)$/i.test(txt)) {
+          el.click();
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function pageHint() {
+    try {
+      const col = document.querySelector('[data-testid="primaryColumn"]');
+      if (!col) return 'idle';
+      const buttons = col.querySelectorAll('button, [role="button"]');
+      for (const el of buttons) {
+        const txt = (el.innerText || '').trim();
+        if (/^(Retry|Try again|重试|再试一次)$/i.test(txt)) {
+          return 'error';
+        }
+      }
+      if (col.querySelector('[role="progressbar"]')) {
+        return 'loading';
+      }
+    } catch (_) {}
+    return 'idle';
+  }
+
   function pauseMedia() {
     try {
       document.querySelectorAll('video').forEach(function(v) {
@@ -177,12 +209,26 @@ const xPreloadJS = `(function() {
       });
     },
     clickInterstitial: clickInterstitial,
+    clickRetry: clickRetry,
+    pageHint: pageHint,
     scrollMore: function() {
       clickInterstitial();
+      clickRetry();
       pauseMedia();
       const target = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
-      window.scrollTo(0, target);
-      window.scrollBy(0, 1800);
+      const nearBottom = (window.scrollY + window.innerHeight) >= (target - 240);
+      if (nearBottom && target > 500) {
+        // Briefly nudge upward then return to the bottom so X's IntersectionObserver always re-fires.
+        window.scrollTo(0, Math.max(0, target - 600));
+        requestAnimationFrame(function() {
+          const nextTarget = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+          window.scrollTo(0, nextTarget);
+          window.scrollBy(0, 1800);
+        });
+      } else {
+        window.scrollTo(0, target);
+        window.scrollBy(0, 1800);
+      }
       return target;
     },
     detectMe: detectMe,
@@ -210,16 +256,17 @@ type desktopXAuthService struct {
 	proxyRouter *netutil.ProxyRouter
 	parentWinFn func() *mygo.Window
 
-	mu            sync.Mutex
-	session       *mygo.Session
-	proxyKey      string
-	proxyClose    func()
-	loginWin      *mygo.Window
-	loginStop     chan struct{}
-	workerWin     *mygo.Window
-	workerHandle  string
-	workerSeenIDs map[string]bool
-	workerSeq     int
+	mu                     sync.Mutex
+	session                *mygo.Session
+	proxyKey               string
+	proxyClose             func()
+	loginWin               *mygo.Window
+	loginStop              chan struct{}
+	workerWin              *mygo.Window
+	workerHandle           string
+	workerSeenIDs          map[string]bool
+	workerSeq              int
+	workerLastBottomCursor string
 
 	fetchMu sync.Mutex
 }
@@ -599,6 +646,7 @@ func (s *desktopXAuthService) ensureWorkerLocked() (*mygo.Window, error) {
 	s.workerHandle = ""
 	s.workerSeenIDs = make(map[string]bool)
 	s.workerSeq = 0
+	s.workerLastBottomCursor = ""
 	return win, nil
 }
 
@@ -609,6 +657,7 @@ func (s *desktopXAuthService) destroyWorkerLocked() {
 		s.workerHandle = ""
 		s.workerSeenIDs = make(map[string]bool)
 		s.workerSeq = 0
+		s.workerLastBottomCursor = ""
 		if !w.IsDestroyed() {
 			w.Destroy()
 		}
@@ -656,6 +705,7 @@ func (s *desktopXAuthService) FetchAccountMedia(ctx context.Context, rawHandle, 
 	if isFirstPage {
 		s.workerHandle = lowerHandle
 		s.workerSeenIDs = make(map[string]bool)
+		s.workerLastBottomCursor = ""
 		_, _ = page.Eval(`window.__xflow && window.__xflow.reset()`)
 		s.workerSeq = 0
 		targetURL := fmt.Sprintf("https://x.com/%s/media", url.PathEscape(handle))
@@ -678,27 +728,29 @@ func (s *desktopXAuthService) FetchAccountMedia(ctx context.Context, rawHandle, 
 }
 
 func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo.Page, lowerHandle string, pageIdx int, isFirst bool) (*twitter.AccountMediaPage, error) {
-	timeout := 12 * time.Second
+	timeout := 15 * time.Second
 	if isFirst {
 		timeout = 18 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
 	var (
-		profile        *twitter.AccountProfile
-		tweets         []*twitter.Tweet
-		gotMediaResp   bool
-		gotMediaAt     time.Time
-		hasBottom      bool
-		clickedGate    bool
-		scrolledExtra  bool
-		lastScrollTime = time.Now()
+		profile           *twitter.AccountProfile
+		tweets            []*twitter.Tweet
+		gotMediaResp      bool
+		gotMediaAt        time.Time
+		hasBottom         bool
+		hasNewerBottom    bool
+		clickedGate       bool
+		scrolledExtra     bool
+		emptyPagesSkipped int
+		lastScrollTime    = time.Now()
 	)
 
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		dp, err := s.drainEvents(page)
+		dp, err := drainPageEvents(page, &s.workerSeq)
 		if err == nil && dp != nil {
 			if isXLoginFlowURL(dp.URL) {
 				return nil, app.ErrAuthExpired
@@ -719,6 +771,16 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 						profile = p
 					}
 				case "media", "tweets":
+					if ev.Status == 401 {
+						return nil, app.ErrAuthExpired
+					}
+					if ev.Status == 429 || isGraphQLRateLimited(ev.Body) {
+						return nil, fmt.Errorf("触发 X 接口频控（HTTP 429），请等待 1–2 分钟后点击「加载下一页」继续抓取")
+					}
+					if ev.Status >= 500 {
+						return nil, fmt.Errorf("X 服务器暂时繁忙（HTTP %d），请稍后点击「加载下一页」重试", ev.Status)
+					}
+
 					tws, bottom, p, terr := twitter.ParseGraphQLTimeline([]byte(ev.Body), false)
 					if terr == nil {
 						gotMediaResp = true
@@ -727,6 +789,10 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 						}
 						if bottom != "" {
 							hasBottom = true
+							if bottom != s.workerLastBottomCursor {
+								hasNewerBottom = true
+								s.workerLastBottomCursor = bottom
+							}
 						}
 						if profile == nil && p != nil {
 							profile = p
@@ -757,11 +823,24 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 			_, _ = page.Eval(`window.__xflow && window.__xflow.scrollMore()`)
 			gotMediaAt = time.Time{}
 			gotMediaResp = false
+			hasNewerBottom = false
 			continue
 		}
 
-		// On subsequent pages, issue a gentle follow-up scroll if no response arrived after 2.2s.
-		if !isFirst && !gotMediaResp && time.Since(lastScrollTime) > 2200*time.Millisecond {
+		// On subsequent pages, if X returned a page of only duplicates/quote-only items AND a newer cursor,
+		// automatically advance up to 2 times instead of terminating early.
+		if !isFirst && gotMediaResp && len(tweets) == 0 && hasNewerBottom && emptyPagesSkipped < 2 {
+			emptyPagesSkipped++
+			lastScrollTime = time.Now()
+			_, _ = page.Eval(`window.__xflow && window.__xflow.scrollMore()`)
+			gotMediaAt = time.Time{}
+			gotMediaResp = false
+			hasNewerBottom = false
+			continue
+		}
+
+		// On subsequent pages, issue a follow-up scroll/retry nudge if no response arrived after 2.4s.
+		if !isFirst && !gotMediaResp && time.Since(lastScrollTime) > 2400*time.Millisecond {
 			lastScrollTime = time.Now()
 			_, _ = page.Eval(`window.__xflow && window.__xflow.scrollMore()`)
 		}
@@ -792,11 +871,20 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 		if isFirst {
 			return nil, fmt.Errorf("等待 X 页面返回媒体数据超时（请确认网络代理正常或点击顶部账号查看 X 页面状态）")
 		}
-		return &twitter.AccountMediaPage{Profile: profile, Tweets: nil, NextCursor: ""}, nil
+		hint, _ := mygo.EvalAs[string](page, `window.__xflow ? window.__xflow.pageHint() : "idle"`)
+		switch hint {
+		case "error":
+			return nil, fmt.Errorf("X 页面暂时加载失败（可能触发频控），请稍等片刻后点击「加载下一页」重试")
+		case "loading":
+			return nil, fmt.Errorf("等待 X 返回下一页超时，请点击「加载下一页」重试")
+		default:
+			// X's frontend is idle with no error and issued no further GraphQL requests: end of timeline.
+			return &twitter.AccountMediaPage{Profile: profile, Tweets: nil, NextCursor: ""}, nil
+		}
 	}
 
 	nextCursor := ""
-	if (hasBottom || len(tweets) > 0) && len(tweets) > 0 {
+	if len(tweets) > 0 && (hasBottom || isFirst || len(tweets) >= 8) {
 		nextCursor = fmt.Sprintf("wv|%s|%d", lowerHandle, pageIdx)
 	}
 	return &twitter.AccountMediaPage{
@@ -804,6 +892,14 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 		Tweets:     tweets,
 		NextCursor: nextCursor,
 	}, nil
+}
+
+func isGraphQLRateLimited(body string) bool {
+	if body == "" {
+		return false
+	}
+	low := strings.ToLower(body)
+	return strings.Contains(low, "rate limit exceeded") || strings.Contains(low, `"code":88`) || strings.Contains(low, `"code": 88`)
 }
 
 func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.TweetRef) (*twitter.Tweet, error) {
@@ -825,22 +921,35 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 		s.mu.Unlock()
 		return nil, app.ErrAuthExpired
 	}
-	win, err := s.ensureWorkerLocked()
 	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
+
+	// Use an isolated short-lived hidden window sharing the same authenticated Session so
+	// resolving a single protected tweet link never resets the user's scrolled Account Explorer worker.
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:       "XFlow Tweet Resolver",
+		URL:         "about:blank",
+		Width:       1024,
+		Height:      768,
+		Hidden:      true,
+		SkipTaskbar: true,
+		Page: mygo.PageOptions{
+			Session:              sess,
+			PreloadScript:        xPreloadJS,
+			BackgroundThrottling: mygo.ThrottlingOff,
+		},
+	})
+	defer func() {
+		if !win.IsDestroyed() {
+			win.Destroy()
+		}
+	}()
+
 	page := win.Page()
 	if page == nil {
-		return nil, fmt.Errorf("内置工作页未就绪")
+		return nil, fmt.Errorf("内置解析页未就绪")
 	}
+	page.SetAudioMuted(true)
 	page.SetMemoryTarget(mygo.MemoryNormal)
-	defer page.SetMemoryTarget(mygo.MemoryLow)
-
-	// Navigating to a tweet leaves the account media tab.
-	s.workerHandle = ""
-	_, _ = page.Eval(`window.__xflow && window.__xflow.reset()`)
-	s.workerSeq = 0
 
 	user := ref.ScreenName
 	if user == "" {
@@ -851,12 +960,13 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 		return nil, err
 	}
 
+	seq := 0
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		dp, err := s.drainEvents(page)
+		dp, err := drainPageEvents(page, &seq)
 		if err == nil && dp != nil {
 			if isXLoginFlowURL(dp.URL) {
 				return nil, app.ErrAuthExpired
@@ -864,6 +974,9 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 			for _, ev := range dp.Events {
 				if ev.Kind != "tweet" {
 					continue
+				}
+				if ev.Status == 429 || isGraphQLRateLimited(ev.Body) {
+					return nil, fmt.Errorf("触发 X 接口频控（HTTP 429），请稍后重试")
 				}
 				tws, _, _, terr := twitter.ParseGraphQLTimeline([]byte(ev.Body), true)
 				if terr != nil {
@@ -890,8 +1003,8 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 	return nil, fmt.Errorf("登录态解析推文 %s 超时", ref.TweetID)
 }
 
-func (s *desktopXAuthService) drainEvents(page *mygo.Page) (*drainPayload, error) {
-	raw, err := mygo.EvalAs[string](page, fmt.Sprintf(`window.__xflow ? window.__xflow.drain(%d) : ""`, s.workerSeq))
+func drainPageEvents(page *mygo.Page, seq *int) (*drainPayload, error) {
+	raw, err := mygo.EvalAs[string](page, fmt.Sprintf(`window.__xflow ? window.__xflow.drain(%d) : ""`, *seq))
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return nil, err
 	}
@@ -899,8 +1012,8 @@ func (s *desktopXAuthService) drainEvents(page *mygo.Page) (*drainPayload, error
 	if err := json.Unmarshal([]byte(raw), &dp); err != nil {
 		return nil, err
 	}
-	if dp.Seq > s.workerSeq {
-		s.workerSeq = dp.Seq
+	if dp.Seq > *seq {
+		*seq = dp.Seq
 	}
 	return &dp, nil
 }

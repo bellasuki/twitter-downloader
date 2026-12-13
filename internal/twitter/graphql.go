@@ -56,7 +56,7 @@ func ParseGraphQLTimeline(body []byte, includeNonMedia bool) (tweets []*Tweet, b
 			if twObj := unwrapGraphQLTweetObject(v); twObj != nil {
 				tw := parseGraphQLTweetObject(twObj)
 				if tw != nil && tw.ID != "" && !seen[tw.ID] {
-					if includeNonMedia || len(tw.AllMedia(true)) > 0 {
+					if includeNonMedia || len(tw.AllMedia(false)) > 0 {
 						seen[tw.ID] = true
 						tweets = append(tweets, tw)
 					}
