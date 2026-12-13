@@ -1,0 +1,163 @@
+package twitter
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// TweetRef represents a parsed reference to a single tweet or an unexpanded t.co shortlink.
+type TweetRef struct {
+	RawInput   string
+	ScreenName string
+	TweetID    string
+	ShortURL   string
+}
+
+var (
+	statusPathRE = regexp.MustCompile(`^/(?:(?:i/web|i|[^/]+)/)?status(?:es)?/(\d{5,22})(?:/.*)?$`)
+	rawTweetIDRE = regexp.MustCompile(`^\d{15,22}$`)
+	urlExtractRE = regexp.MustCompile(`https?://[^\s<>"'\]\)]+`)
+	// Supported Twitter/X and mirror/embed domains.
+	allowedTweetHosts = map[string]bool{
+		"x.com":              true,
+		"www.x.com":          true,
+		"mobile.x.com":       true,
+		"twitter.com":        true,
+		"www.twitter.com":    true,
+		"mobile.twitter.com": true,
+		"m.twitter.com":      true,
+		"fxtwitter.com":      true,
+		"www.fxtwitter.com":  true,
+		"api.fxtwitter.com":  true,
+		"fixupx.com":         true,
+		"www.fixupx.com":     true,
+		"xfixup.com":         true,
+		"twittpr.com":        true,
+		"vxtwitter.com":      true,
+		"www.vxtwitter.com":  true,
+		"api.vxtwitter.com":  true,
+		"fixvx.com":          true,
+		"www.fixvx.com":      true,
+		"xcancel.com":        true,
+		"nitter.net":         true,
+	}
+)
+
+// ParseURL parses a single Twitter/X URL, mirror URL, t.co shortlink, or numeric tweet ID.
+func ParseURL(raw string) (TweetRef, error) {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.Trim(trimmed, "<>\"'()[].,;，。；")
+	if trimmed == "" {
+		return TweetRef{}, fmt.Errorf("链接不能为空")
+	}
+
+	if rawTweetIDRE.MatchString(trimmed) {
+		return TweetRef{
+			RawInput:   trimmed,
+			ScreenName: "i",
+			TweetID:    trimmed,
+		}, nil
+	}
+
+	candidate := trimmed
+	if !strings.Contains(candidate, "://") && looksLikeTweetDomain(candidate) {
+		candidate = "https://" + candidate
+	}
+
+	u, err := url.Parse(candidate)
+	if err != nil || u.Host == "" {
+		return TweetRef{}, fmt.Errorf("无法识别的推文链接: %s", trimmed)
+	}
+
+	host := strings.ToLower(u.Hostname())
+	if host == "t.co" && len(strings.Trim(u.Path, "/")) > 0 {
+		return TweetRef{
+			RawInput: trimmed,
+			ShortURL: u.String(),
+		}, nil
+	}
+
+	if !isSupportedHost(host) {
+		return TweetRef{}, fmt.Errorf("不支持的域名 %q（仅支持 x.com / twitter.com / fxtwitter / vxtwitter / t.co）", host)
+	}
+
+	m := statusPathRE.FindStringSubmatch(u.Path)
+	if len(m) != 2 {
+		return TweetRef{}, fmt.Errorf("链接中未找到有效的推文状态 ID: %s", trimmed)
+	}
+
+	screenName := extractScreenName(u.Path)
+	return TweetRef{
+		RawInput:   trimmed,
+		ScreenName: screenName,
+		TweetID:    m[1],
+	}, nil
+}
+
+// ExtractRefs extracts all unique Twitter/X links or standalone tweet IDs from multi-line or free-form text.
+func ExtractRefs(input string) []TweetRef {
+	var refs []TweetRef
+	seen := make(map[string]bool)
+
+	addRef := func(ref TweetRef) {
+		key := ref.TweetID
+		if key == "" {
+			key = ref.ShortURL
+		}
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		refs = append(refs, ref)
+	}
+
+	// First scan explicit http(s) URLs anywhere inside the text.
+	for _, match := range urlExtractRE.FindAllString(input, -1) {
+		if ref, err := ParseURL(match); err == nil {
+			addRef(ref)
+		}
+	}
+
+	// Also scan whitespace-separated tokens to catch bare domains (x.com/...) or raw tweet IDs.
+	for _, field := range strings.Fields(input) {
+		if strings.HasPrefix(strings.ToLower(field), "http://") || strings.HasPrefix(strings.ToLower(field), "https://") {
+			continue
+		}
+		if ref, err := ParseURL(field); err == nil {
+			addRef(ref)
+		}
+	}
+	return refs
+}
+
+func looksLikeTweetDomain(s string) bool {
+	slash := strings.IndexByte(s, '/')
+	if slash <= 0 {
+		return false
+	}
+	host := strings.ToLower(s[:slash])
+	return host == "t.co" || isSupportedHost(host)
+}
+
+func isSupportedHost(host string) bool {
+	if allowedTweetHosts[host] {
+		return true
+	}
+	// Support FxEmbed modifier subdomains such as d.fxtwitter.com / g.fixupx.com.
+	for _, suffix := range []string{".fxtwitter.com", ".fixupx.com", ".vxtwitter.com", ".fixvx.com"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractScreenName(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 3 && (parts[1] == "status" || parts[1] == "statuses") && parts[0] != "i" {
+		return parts[0]
+	}
+	return "i"
+}
