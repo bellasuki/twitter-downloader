@@ -17,13 +17,17 @@ type fxResponse struct {
 }
 
 type fxTweet struct {
-	ID        string   `json:"id"`
-	URL       string   `json:"url"`
-	Text      string   `json:"text"`
-	CreatedAt string   `json:"created_at"`
-	Author    fxAuthor `json:"author"`
-	Media     *fxMedia `json:"media"`
-	Quote     *fxTweet `json:"quote"`
+	ID               string   `json:"id"`
+	URL              string   `json:"url"`
+	Text             string   `json:"text"`
+	CreatedAt        string   `json:"created_at"`
+	CreatedTimestamp int64    `json:"created_timestamp"`
+	Likes            int64    `json:"likes"`
+	Retweets         int64    `json:"retweets"`
+	Views            *int64   `json:"views"`
+	Author           fxAuthor `json:"author"`
+	Media            *fxMedia `json:"media"`
+	Quote            *fxTweet `json:"quote"`
 }
 
 type fxAuthor struct {
@@ -117,16 +121,24 @@ func convertFxTweet(src *fxTweet, source string) *Tweet {
 	if src == nil {
 		return nil
 	}
+	var views int64
+	if src.Views != nil {
+		views = *src.Views
+	}
 	t := &Tweet{
-		ID:        src.ID,
-		URL:       src.URL,
-		Source:    source,
-		Text:      strings.TrimSpace(src.Text),
-		CreatedAt: src.CreatedAt,
+		ID:               src.ID,
+		URL:              src.URL,
+		Source:           source,
+		Text:             strings.TrimSpace(src.Text),
+		CreatedAt:        src.CreatedAt,
+		CreatedTimestamp: src.CreatedTimestamp,
+		Likes:            src.Likes,
+		Reposts:          src.Retweets,
+		Views:            views,
 		Author: Author{
 			Name:       src.Author.Name,
 			ScreenName: src.Author.ScreenName,
-			AvatarURL:  src.Author.AvatarURL,
+			AvatarURL:  upgradeAvatarURL(src.Author.AvatarURL),
 		},
 	}
 	if t.URL == "" && t.ID != "" {

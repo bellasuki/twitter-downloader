@@ -13,8 +13,21 @@ import (
 	"sync"
 )
 
-// ErrFFmpegNotFound is returned when ffmpeg cannot be located on the system.
-var ErrFFmpegNotFound = errors.New("未找到 ffmpeg，请先安装 ffmpeg、在设置中指定 ffmpeg.exe 路径，或选择保存原始 MP4")
+// ErrFFmpegNotFound is returned when neither the built-in native decoder nor ffmpeg is available.
+var ErrFFmpegNotFound = errors.New("当前系统无可用 GIF 转码引擎（请安装 ffmpeg 或选择保存原始 MP4）")
+
+// Engine selects which MP4 -> GIF backend Converter uses.
+type Engine string
+
+const (
+	// EngineAuto uses the built-in OS-native decoder (Windows Media Foundation / AVFoundation)
+	// with pure-Go adaptive palette GIF encoding (zero ffmpeg required), falling back to ffmpeg if needed.
+	EngineAuto Engine = "auto"
+	// EngineNative forces the built-in zero-ffmpeg native decoder + pure-Go GIF encoder.
+	EngineNative Engine = "native"
+	// EngineFFmpeg forces external ffmpeg CLI transcoding.
+	EngineFFmpeg Engine = "ffmpeg"
+)
 
 // Preset configures frame rate and maximum output width for MP4 -> GIF transcoding.
 type Preset string
@@ -61,19 +74,32 @@ func (p Preset) params() (fps int, maxWidth int) {
 }
 
 // Converter converts Twitter's looping H.264 MP4 clips into palette-optimized animated .gif files.
+// On Windows it works completely out-of-the-box without ffmpeg via Windows Media Foundation + pure-Go GIF encoding.
 type Converter struct {
 	mu         sync.RWMutex
 	FFmpegPath string
+	Engine     Engine
 }
 
-// NewConverter creates a Converter using an auto-detected ffmpeg binary (if available).
+// NewConverter creates a Converter defaulting to EngineAuto (built-in native decoder first, zero ffmpeg needed on Windows).
 func NewConverter() *Converter {
 	return &Converter{
 		FFmpegPath: FindFFmpeg(""),
+		Engine:     EngineAuto,
 	}
 }
 
-// SetCustomPath updates the preferred ffmpeg executable path (or clears it to re-run auto-detection)
+// SetEngine selects the preferred conversion engine.
+func (c *Converter) SetEngine(e Engine) {
+	if e != EngineNative && e != EngineFFmpeg {
+		e = EngineAuto
+	}
+	c.mu.Lock()
+	c.Engine = e
+	c.mu.Unlock()
+}
+
+// SetCustomPath updates the optional ffmpeg executable path (or clears it to re-run auto-detection)
 // and returns the newly resolved binary path.
 func (c *Converter) SetCustomPath(customPath string) string {
 	resolved := FindFFmpeg(customPath)
@@ -87,12 +113,45 @@ func (c *Converter) SetCustomPath(customPath string) string {
 	return resolved
 }
 
-// Available reports whether a usable ffmpeg binary is configured or found on the system.
+// Available reports whether GIF transcoding can run (either built-in native engine or ffmpeg).
 func (c *Converter) Available() bool {
-	return c.resolvePath() != ""
+	c.mu.RLock()
+	eng := c.Engine
+	c.mu.RUnlock()
+
+	switch eng {
+	case EngineNative:
+		return NativeAvailable()
+	case EngineFFmpeg:
+		return c.resolvePath() != ""
+	default:
+		return NativeAvailable() || c.resolvePath() != ""
+	}
 }
 
-// Path returns the resolved ffmpeg executable path, or "" if unavailable.
+// UsingNative reports whether the built-in zero-ffmpeg native engine will be used.
+func (c *Converter) UsingNative() bool {
+	c.mu.RLock()
+	eng := c.Engine
+	c.mu.RUnlock()
+	if eng == EngineFFmpeg {
+		return false
+	}
+	return NativeAvailable()
+}
+
+// EngineSummary returns a compact status label describing the active GIF engine.
+func (c *Converter) EngineSummary() string {
+	if c.UsingNative() {
+		return "内置免 ffmpeg"
+	}
+	if c.resolvePath() != "" {
+		return "ffmpeg"
+	}
+	return "未就绪"
+}
+
+// Path returns the resolved optional ffmpeg executable path, or "" if unavailable.
 func (c *Converter) Path() string {
 	return c.resolvePath()
 }
@@ -109,7 +168,7 @@ func (c *Converter) resolvePath() string {
 	return FindFFmpeg("")
 }
 
-// FindFFmpeg locates ffmpeg via customPath, beside the running executable (Windows portable mode),
+// FindFFmpeg locates optional ffmpeg via customPath, beside the running executable,
 // PATH, or common Windows/macOS/Linux package manager install locations.
 func FindFFmpeg(customPath string) string {
 	if p := strings.TrimSpace(customPath); p != "" {
@@ -122,7 +181,6 @@ func FindFFmpeg(customPath string) string {
 		return ""
 	}
 
-	// Check beside the running executable first (ideal for Windows portable zip bundling).
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		exeDir := filepath.Dir(exe)
 		name := "ffmpeg"
@@ -148,7 +206,6 @@ func FindFFmpeg(customPath string) string {
 		userProfile := os.Getenv("USERPROFILE")
 		if localAppData != "" {
 			candidates = append(candidates, filepath.Join(localAppData, "Microsoft", "WinGet", "Links", "ffmpeg.exe"))
-			// Also scan WinGet Gyan.FFmpeg package directory if shim wasn't added to PATH yet.
 			wingetGlob := filepath.Join(localAppData, "Microsoft", "WinGet", "Packages", "*FFmpeg*", "*", "bin", "ffmpeg.exe")
 			if matches, _ := filepath.Glob(wingetGlob); len(matches) > 0 {
 				candidates = append(candidates, matches...)
@@ -184,7 +241,7 @@ func FindFFmpeg(customPath string) string {
 	return ""
 }
 
-// BuildArgs constructs the ffmpeg command arguments for high-quality palette-optimized GIF output.
+// BuildArgs constructs the optional ffmpeg command arguments for palette-optimized GIF output.
 func BuildArgs(inputPath, outputPath string, preset Preset) []string {
 	fps, maxW := preset.params()
 	filter := fmt.Sprintf(
@@ -201,8 +258,34 @@ func BuildArgs(inputPath, outputPath string, preset Preset) []string {
 	}
 }
 
-// Convert transcodes inputMP4 into an animated GIF at outputGIF atomically via a temporary file.
+// Convert transcodes inputMP4 into an animated GIF at outputGIF atomically.
+// In EngineAuto mode, it uses the zero-ffmpeg OS-native decoder first (Windows Media Foundation on Windows)
+// and falls back to ffmpeg only if native decoding is unavailable or returns an error.
 func (c *Converter) Convert(ctx context.Context, inputMP4, outputGIF string, preset Preset) error {
+	c.mu.RLock()
+	eng := c.Engine
+	c.mu.RUnlock()
+
+	if eng == EngineNative {
+		return ConvertNative(ctx, inputMP4, outputGIF, preset)
+	}
+
+	if eng == EngineAuto && NativeAvailable() {
+		err := ConvertNative(ctx, inputMP4, outputGIF, preset)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		// Fall back to ffmpeg if available.
+		if c.resolvePath() != "" {
+			return c.convertFFmpeg(ctx, inputMP4, outputGIF, preset)
+		}
+		return err
+	}
+
+	return c.convertFFmpeg(ctx, inputMP4, outputGIF, preset)
+}
+
+func (c *Converter) convertFFmpeg(ctx context.Context, inputMP4, outputGIF string, preset Preset) error {
 	ffmpegBin := c.resolvePath()
 	if ffmpegBin == "" {
 		return ErrFFmpegNotFound
@@ -242,7 +325,7 @@ func (c *Converter) Convert(ctx context.Context, inputMP4, outputGIF string, pre
 	return nil
 }
 
-// InstallHint returns a platform-appropriate hint for installing ffmpeg.
+// InstallHint returns a platform-appropriate hint for installing optional ffmpeg.
 func InstallHint() string {
 	switch runtime.GOOS {
 	case "windows":

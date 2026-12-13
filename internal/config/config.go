@@ -13,6 +13,7 @@ type Settings struct {
 	OutputDir      string `json:"output_dir"`
 	ProxyMode      string `json:"proxy_mode"`
 	ProxyURL       string `json:"proxy_url"`
+	GIFEngine      string `json:"gif_engine"`
 	FFmpegPath     string `json:"ffmpeg_path"`
 	DefaultQuality string `json:"default_quality"`
 	DefaultGIFMode string `json:"default_gif_mode"`
@@ -27,13 +28,14 @@ type Settings struct {
 func Defaults() Settings {
 	return Settings{
 		ProxyMode:      "system",
+		GIFEngine:      "auto",
 		DefaultQuality: "最高画质",
 		DefaultGIFMode: "GIF → .gif",
 		GIFPreset:      "均衡 (15fps · 480p)",
 		IncludeQuote:   true,
 		Concurrency:    "3 并发",
 		ClipboardWatch: false,
-		ThemeMode:      0,
+		ThemeMode:      2, // Sleek Obsidian Dark default; user can switch to Light or System anytime.
 	}
 }
 

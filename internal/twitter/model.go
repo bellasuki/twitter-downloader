@@ -139,14 +139,55 @@ func (m MediaItem) DurationText() string {
 
 // Tweet holds the normalized metadata and extracted media items for one X/Twitter status.
 type Tweet struct {
-	ID          string      `json:"id"`
-	URL         string      `json:"url"`
-	Source      string      `json:"source"`
-	Author      Author      `json:"author"`
-	Text        string      `json:"text"`
-	CreatedAt   string      `json:"created_at,omitempty"`
-	Media       []MediaItem `json:"media"`
-	QuotedTweet *Tweet      `json:"quoted_tweet,omitempty"`
+	ID               string      `json:"id"`
+	URL              string      `json:"url"`
+	Source           string      `json:"source"`
+	Author           Author      `json:"author"`
+	Text             string      `json:"text"`
+	CreatedAt        string      `json:"created_at,omitempty"`
+	CreatedTimestamp int64       `json:"created_timestamp,omitempty"`
+	Likes            int64       `json:"likes,omitempty"`
+	Reposts          int64       `json:"reposts,omitempty"`
+	Views            int64       `json:"views,omitempty"`
+	Media            []MediaItem `json:"media"`
+	QuotedTweet      *Tweet      `json:"quoted_tweet,omitempty"`
+}
+
+// AccountProfile holds summary metadata for an X/Twitter account.
+type AccountProfile struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ScreenName  string `json:"screen_name"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+	BannerURL   string `json:"banner_url,omitempty"`
+	Description string `json:"description,omitempty"`
+	Followers   int64  `json:"followers,omitempty"`
+	Following   int64  `json:"following,omitempty"`
+	MediaCount  int64  `json:"media_count,omitempty"`
+	Statuses    int64  `json:"statuses,omitempty"`
+	Verified    bool   `json:"verified,omitempty"`
+	Protected   bool   `json:"protected,omitempty"`
+}
+
+// AccountMediaPage holds one page of media-bearing tweets fetched from an account timeline.
+type AccountMediaPage struct {
+	Profile    *AccountProfile
+	Tweets     []*Tweet
+	NextCursor string
+}
+
+// FormatCount formats large engagement counts concisely (e.g. 1.4万 / 240万).
+func FormatCount(n int64) string {
+	if n <= 0 {
+		return "0"
+	}
+	if n >= 100_000_000 {
+		return fmt.Sprintf("%.1f亿", float64(n)/1e8)
+	}
+	if n >= 10_000 {
+		return fmt.Sprintf("%.1f万", float64(n)/1e4)
+	}
+	return strconv.FormatInt(n, 10)
 }
 
 // AllMedia returns the tweet's own media items plus optionally those from its quoted tweet.

@@ -15,7 +15,7 @@ func TestStoreSaveAndLoadRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load missing file failed: %v", err)
 	}
-	if cfg.ProxyMode != "system" || !cfg.IncludeQuote {
+	if cfg.ProxyMode != "system" || !cfg.IncludeQuote || cfg.GIFEngine != "auto" || cfg.ThemeMode != 2 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
@@ -23,6 +23,7 @@ func TestStoreSaveAndLoadRoundtrip(t *testing.T) {
 		OutputDir:      `C:\Users\Demo\Downloads\X-Downloads`,
 		ProxyMode:      "custom",
 		ProxyURL:       "socks5://127.0.0.1:10808",
+		GIFEngine:      "native",
 		FFmpegPath:     `C:\ffmpeg\bin\ffmpeg.exe`,
 		DefaultQuality: "1080p",
 		DefaultGIFMode: "GIF → .gif",
@@ -30,7 +31,7 @@ func TestStoreSaveAndLoadRoundtrip(t *testing.T) {
 		IncludeQuote:   false,
 		Concurrency:    "5 并发",
 		ClipboardWatch: true,
-		ThemeMode:      2,
+		ThemeMode:      1,
 	}
 	if err := store.Save(want); err != nil {
 		t.Fatalf("Save failed: %v", err)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/video"
 
 	"twitter-downloader/internal/config"
 	"twitter-downloader/internal/downloader"
@@ -35,6 +36,18 @@ func (m *mockResolver) ResolveRef(_ context.Context, ref twitter.TweetRef) (*twi
 	return nil, errors.New("推文不存在或已被删除（HTTP 404）")
 }
 
+type mockAccountFetcher struct {
+	pages map[string]*twitter.AccountMediaPage
+}
+
+func (m *mockAccountFetcher) FetchAccountMedia(_ context.Context, handle, cursor string, _ int) (*twitter.AccountMediaPage, error) {
+	key := strings.ToLower(handle) + "|" + cursor
+	if page, ok := m.pages[key]; ok {
+		return page, nil
+	}
+	return nil, errors.New("未找到账号或暂无公开媒体")
+}
+
 type noopGIFConverter struct{}
 
 func (noopGIFConverter) Available() bool { return true }
@@ -45,12 +58,24 @@ func (noopGIFConverter) Convert(_ context.Context, inputMP4, outputGIF string, _
 	return os.WriteFile(outputGIF, []byte("GIF89a-test"), 0o644)
 }
 
-func makeTestThumbnail(t *testing.T) ui.ImageSource {
+func makeTestThumbnail(t *testing.T, rBase, gBase, bBase uint8) ui.ImageSource {
 	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, 96, 62))
-	for y := 0; y < 62; y++ {
-		for x := 0; x < 96; x++ {
-			img.Set(x, y, color.RGBA{R: uint8(30 + x*2), G: uint8(80 + y*2), B: 185, A: 255})
+	const w, h = 320, 180
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			rr := uint8(min(255, int(rBase)+(x*90)/w))
+			gg := uint8(min(255, int(gBase)+(y*85)/h))
+			bb := uint8(min(255, int(bBase)+((x+y)*60)/(w+h)))
+			// Add a subtle horizon ring so the thumbnail looks cinematic in screenshots.
+			dx := x - w/2
+			dy := y - h/2
+			if dx*dx+dy*dy < 1600 && dx*dx+dy*dy > 1100 {
+				rr = uint8(min(255, int(rr)+50))
+				gg = uint8(min(255, int(gg)+55))
+				bb = uint8(min(255, int(bb)+70))
+			}
+			img.Set(x, y, color.RGBA{R: rr, G: gg, B: bb, A: 255})
 		}
 	}
 	var buf bytes.Buffer
@@ -95,7 +120,9 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 	}))
 	defer mediaSrv.Close()
 
-	sampleThumb := makeTestThumbnail(t)
+	thumbSpace := makeTestThumbnail(t, 20, 52, 130)
+	thumbSunset := makeTestThumbnail(t, 120, 48, 110)
+	thumbOcean := makeTestThumbnail(t, 18, 95, 140)
 	outDir := t.TempDir()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 
@@ -200,36 +227,51 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 		GIFConverter: &gifconv.Converter{
 			FFmpegPath: gifconv.FindFFmpeg(""),
 		},
-		LoadThumbnail: func(_ context.Context, _ string) (ui.ImageSource, error) {
-			return sampleThumb, nil
+		LoadThumbnail: func(_ context.Context, rawURL string) (ui.ImageSource, error) {
+			switch {
+			case strings.Contains(rawURL, "2.jpg"):
+				return thumbSunset, nil
+			case strings.Contains(rawURL, "3.jpg"):
+				return thumbOcean, nil
+			default:
+				return thumbSpace, nil
+			}
+		},
+		OpenVideo: func(string) (*ui.VideoPlayer, error) {
+			return nil, video.ErrUnsupported
 		},
 		OutputDir: outDir,
 		Platform: PlatformHooks{
+			CustomChrome:   true,
 			SupportsFolder: true,
 			OpenPath:       func(string) error { return nil },
 			ShowInFolder:   func(string) {},
+			MinimizeWindow: func() {},
+			ToggleMaximize: func() bool { return false },
+			CloseWindow:    func() {},
 			Notify: func(title, _ string) {
 				notifiedTitle = title
 			},
 		},
 	})
-	application.FFmpegAvailable.Set(true)
+	application.GIFReady.Set(true)
+	application.GIFEngineStatus.Set("原生免 ffmpeg")
 	application.DefaultGIFMode.Set(GIFModeGIF)
 
-	tt := ui.NewTester(application.View, 1120, 760)
+	tt := ui.NewTester(application.View, 1180, 780)
 	defer tt.Close()
 
-	if !tt.HasText("等待解析推文链接") || !tt.HasText("下载队列为空") {
+	if !tt.HasText("XFlow") || !tt.HasText("等待解析推文链接") || !tt.HasText("下载队列为空") {
 		t.Fatalf("missing initial empty-state texts: %q", tt.Texts())
 	}
 
-	// Open settings dialog, test proxy configuration & persistence, then close.
+	// Open settings dialog, verify zero-ffmpeg section, test proxy configuration & persistence.
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("应用设置（Windows / 网络 / 转码）") {
-		t.Fatalf("settings dialog did not open: %q", tt.Texts())
+	if !tt.HasText("应用设置") || !tt.HasText("GIF 转码引擎（免 ffmpeg）") {
+		t.Fatalf("settings dialog missing expected sections: %q", tt.Texts())
 	}
 	application.ProxyModeLabel.Set(netutil.ProxyCustom.DisplayLabel())
 	application.ProxyCustomURL.Set("http://127.0.0.1:7890")
@@ -241,9 +283,8 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 	if mode, raw := application.proxyRouter.Settings(); mode != netutil.ProxyCustom || raw != "http://127.0.0.1:7890" {
 		t.Fatalf("proxy router not updated: mode=%s raw=%q", mode, raw)
 	}
-	// Dump settings screenshot if requested.
 	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
-		saveScreenshot(t, tt, filepath.Join(dumpDir, "desktop-settings.png"))
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-settings.png"))
 	}
 	if err := tt.Click("完成"); err != nil {
 		t.Fatal(err)
@@ -315,29 +356,25 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 		t.Errorf("expected completion notification, got %q", notifiedTitle)
 	}
 
-	// Test Android / mobile compact viewport responsiveness (390x844).
+	// Dump desktop dark and light screenshots for visual verification.
 	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
-		saveScreenshot(t, tt, filepath.Join(dumpDir, "desktop-main.png"))
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-links-dark.png"))
+		application.DarkMode.Set(1)
+		tt.Frame()
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-links-light.png"))
+		application.DarkMode.Set(2)
+		tt.Frame()
 	}
 
+	// Verify mobile / Android compact viewport (390x844).
 	tt.Resize(390, 844)
 	tt.Frame()
-	if !tt.HasText("X 视频/GIF 下载器") || !tt.HasText("已解析媒体") || !tt.HasText("下载队列") {
+	if !tt.HasText("XFlow") || !tt.HasText("链接解析") || !tt.HasText("账号抓取") || !tt.HasText("下载队列") {
 		t.Fatalf("mobile compact layout did not activate: texts=%q", tt.Texts())
-	}
-	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
-		saveScreenshot(t, tt, filepath.Join(dumpDir, "mobile-parsed.png"))
-	}
-	if err := tt.Click("下载队列"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
-		saveScreenshot(t, tt, filepath.Join(dumpDir, "mobile-queue.png"))
 	}
 
 	// Switch back to desktop width and clear finished queue.
-	tt.Resize(1120, 760)
+	tt.Resize(1180, 780)
 	tt.Frame()
 	if err := tt.Click("清除已完成"); err != nil {
 		t.Fatal(err)
@@ -347,7 +384,319 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 		t.Errorf("expected queue empty after ClearFinishedJobs, got %d", len(application.QueueRows.Peek()))
 	}
 
-	// Verify MyGo reactive hygiene: zero untracked signal reads and zero static effects.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings (untracked): %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects detected: %v", se)
+	}
+}
+
+func TestAccountExplorerFilterBatchAndPreview(t *testing.T) {
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write(bytes.Repeat([]byte("M"), 3072))
+	}))
+	defer mediaSrv.Close()
+
+	thumb1 := makeTestThumbnail(t, 28, 72, 165)
+	thumb2 := makeTestThumbnail(t, 145, 58, 92)
+	thumb3 := makeTestThumbnail(t, 24, 128, 124)
+	thumb4 := makeTestThumbnail(t, 82, 54, 156)
+	avatar := makeTestThumbnail(t, 29, 120, 220)
+
+	profile := &twitter.AccountProfile{
+		Name:        "SpaceX",
+		ScreenName:  "SpaceX",
+		Description: "SpaceX designs, manufactures and launches the world's most advanced rockets and spacecraft",
+		AvatarURL:   "https://pbs.twimg.com/avatar/spacex.jpg",
+		Followers:   41858000,
+		MediaCount:  4820,
+		Verified:    true,
+	}
+
+	fetcher := &mockAccountFetcher{
+		pages: map[string]*twitter.AccountMediaPage{
+			"spacex|": {
+				Profile:    profile,
+				NextCursor: "cursor-page-2",
+				Tweets: []*twitter.Tweet{
+					{
+						ID:               "1001",
+						Author:           twitter.Author{Name: "SpaceX", ScreenName: "SpaceX"},
+						Text:             "Starship Flight 9 booster catch in 1080p slow motion",
+						CreatedTimestamp: 1765500000,
+						Likes:            182400,
+						Views:            9400000,
+						Media: []twitter.MediaItem{
+							{
+								ID:           "acc-vid-1",
+								TweetID:      "1001",
+								AuthorHandle: "SpaceX",
+								Index:        1,
+								Type:         twitter.MediaVideo,
+								ThumbnailURL: "https://pbs.twimg.com/acc/1.jpg",
+								Width:        1920,
+								Height:       1080,
+								DurationSec:  68,
+								Variants: []twitter.Variant{
+									{URL: mediaSrv.URL + "/starship1080.mp4", Container: "mp4", Width: 1920, Height: 1080, Bitrate: 9200000, Label: "1080p (1920×1080)"},
+									{URL: mediaSrv.URL + "/starship720.mp4", Container: "mp4", Width: 1280, Height: 720, Bitrate: 2400000, Label: "720p (1280×720)"},
+								},
+							},
+						},
+					},
+					{
+						ID:               "1002",
+						Author:           twitter.Author{Name: "SpaceX", ScreenName: "SpaceX"},
+						Text:             "Falcon 9 ignition loop GIF",
+						CreatedTimestamp: 1765400000,
+						Likes:            64500,
+						Views:            2100000,
+						Media: []twitter.MediaItem{
+							{
+								ID:           "acc-gif-1",
+								TweetID:      "1002",
+								AuthorHandle: "SpaceX",
+								Index:        1,
+								Type:         twitter.MediaGIF,
+								ThumbnailURL: "https://pbs.twimg.com/acc/2.jpg",
+								Width:        640,
+								Height:       360,
+								Variants: []twitter.Variant{
+									{URL: mediaSrv.URL + "/falcon-gif.mp4", Container: "mp4", Width: 640, Height: 360, Label: "原画 MP4 (640×360)"},
+								},
+							},
+						},
+					},
+					{
+						ID:               "1003",
+						Author:           twitter.Author{Name: "SpaceX", ScreenName: "SpaceX"},
+						Text:             "Starbase sunrise launchpad view",
+						CreatedTimestamp: 1765300000,
+						Likes:            95200,
+						Views:            3800000,
+						Media: []twitter.MediaItem{
+							{
+								ID:           "acc-photo-1",
+								TweetID:      "1003",
+								AuthorHandle: "SpaceX",
+								Index:        1,
+								Type:         twitter.MediaPhoto,
+								ThumbnailURL: "https://pbs.twimg.com/acc/3.jpg",
+								Width:        2048,
+								Height:       1365,
+								Variants: []twitter.Variant{
+									{URL: mediaSrv.URL + "/starbase.jpg", Container: "jpg", Width: 2048, Height: 1365, Label: "原图 (2048×1365)"},
+								},
+							},
+						},
+					},
+					{
+						ID:               "1004",
+						Author:           twitter.Author{Name: "SpaceX", ScreenName: "SpaceX"},
+						Text:             "Quick Dragon docking clip under 30 seconds",
+						CreatedTimestamp: 1765200000,
+						Likes:            42100,
+						Views:            1650000,
+						Media: []twitter.MediaItem{
+							{
+								ID:           "acc-vid-2",
+								TweetID:      "1004",
+								AuthorHandle: "SpaceX",
+								Index:        1,
+								Type:         twitter.MediaVideo,
+								ThumbnailURL: "https://pbs.twimg.com/acc/4.jpg",
+								Width:        1280,
+								Height:       720,
+								DurationSec:  18,
+								Variants: []twitter.Variant{
+									{URL: mediaSrv.URL + "/dragon720.mp4", Container: "mp4", Width: 1280, Height: 720, Bitrate: 2800000, Label: "720p (1280×720)"},
+								},
+							},
+						},
+					},
+				},
+			},
+			"spacex|cursor-page-2": {
+				Profile:    profile,
+				NextCursor: "",
+				Tweets: []*twitter.Tweet{
+					{
+						ID:               "1005",
+						Author:           twitter.Author{Name: "SpaceX", ScreenName: "SpaceX"},
+						Text:             "Full Starship webcast replay over 3 minutes",
+						CreatedTimestamp: 1765100000,
+						Likes:            240000,
+						Views:            12500000,
+						Media: []twitter.MediaItem{
+							{
+								ID:           "acc-vid-3",
+								TweetID:      "1005",
+								AuthorHandle: "SpaceX",
+								Index:        1,
+								Type:         twitter.MediaVideo,
+								ThumbnailURL: "https://pbs.twimg.com/acc/1.jpg",
+								Width:        1920,
+								Height:       1080,
+								DurationSec:  215,
+								Variants: []twitter.Variant{
+									{URL: mediaSrv.URL + "/webcast1080.mp4", Container: "mp4", Width: 1920, Height: 1080, Bitrate: 8500000, Label: "1080p (1920×1080)"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	outDir := t.TempDir()
+	dlMgr := downloader.NewManager(
+		downloader.WithAllowInsecureHTTP(true),
+		downloader.WithGIFConverter(noopGIFConverter{}),
+		downloader.WithConcurrency(2),
+	)
+
+	application := New(Options{
+		AccountFetcher: fetcher,
+		Downloader:     dlMgr,
+		OutputDir:      outDir,
+		LoadThumbnail: func(_ context.Context, rawURL string) (ui.ImageSource, error) {
+			switch {
+			case strings.Contains(rawURL, "avatar"):
+				return avatar, nil
+			case strings.Contains(rawURL, "/2.jpg"):
+				return thumb2, nil
+			case strings.Contains(rawURL, "/3.jpg"):
+				return thumb3, nil
+			case strings.Contains(rawURL, "/4.jpg"):
+				return thumb4, nil
+			default:
+				return thumb1, nil
+			}
+		},
+		OpenVideo: func(string) (*ui.VideoPlayer, error) {
+			return nil, video.ErrUnsupported
+		},
+		Platform: PlatformHooks{
+			CustomChrome:   true,
+			SupportsFolder: true,
+			MinimizeWindow: func() {},
+			ToggleMaximize: func() bool { return false },
+			CloseWindow:    func() {},
+		},
+	})
+	application.GIFReady.Set(true)
+	application.GIFEngineStatus.Set("原生免 ffmpeg")
+
+	tt := ui.NewTester(application.View, 1180, 780)
+	defer tt.Close()
+
+	// Switch to Account Explorer tab and fetch @SpaceX via quick chip.
+	if err := tt.Click("账号抓取"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("@SpaceX"); err != nil {
+		t.Fatal(err)
+	}
+
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return !application.AccountLoading.Peek() && len(application.AccountRows.Peek()) == 4 && application.AccountAvatar.Peek() != nil
+	})
+	// Wait briefly for thumbnails to land on the UI thread.
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		for _, r := range application.AccountRows.Peek() {
+			if r.Thumb.Peek() == nil {
+				return false
+			}
+		}
+		return true
+	})
+
+	if !tt.HasText("SpaceX") || !tt.HasText("@SpaceX") || !tt.HasText("已认证") || !tt.HasText("加载更多") {
+		t.Fatalf("missing profile or pagination UI: texts=%q", tt.Texts())
+	}
+
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-account-dark.png"))
+	}
+
+	// Test cursor pagination ("加载更多").
+	if err := tt.Click("加载更多"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return !application.AccountMoreBusy.Peek() && len(application.AccountRows.Peek()) == 5
+	})
+
+	// Test multi-dimensional filtering: type = Video + resolution >= 1080p + keyword "Starship".
+	application.AccountTypeFlt.Set(FilterVideo)
+	application.AccountResFlt.Set(ResFilter1080)
+	application.AccountKeyword.Set("Starship")
+	application.AccountSort.Set(SortLikes)
+	tt.Frame()
+
+	gotFiltered := application.FilteredAccountRowsPeek()
+	if len(gotFiltered) != 2 {
+		t.Fatalf("expected 2 filtered 1080p Starship videos, got %d", len(gotFiltered))
+	}
+	if gotFiltered[0].Item.TweetID != "1005" {
+		t.Errorf("expected SortLikes to rank tweet 1005 first, got %s", gotFiltered[0].Item.TweetID)
+	}
+
+	// Open in-app preview modal on the top card and capture screenshot.
+	if err := tt.Click("预览"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !application.PreviewOpen.Peek() || !tt.HasText("媒体预览") {
+		t.Fatalf("preview dialog did not open: texts=%q", tt.Texts())
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-preview.png"))
+	}
+	if err := tt.Click("关闭预览"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if application.PreviewOpen.Peek() {
+		t.Fatalf("preview dialog did not close")
+	}
+
+	// Batch select filtered items and trigger batch download.
+	if err := tt.Click("全选当前"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("批量下载已选"); err != nil {
+		t.Fatal(err)
+	}
+
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		rows := application.QueueRows.Peek()
+		if len(rows) != 2 {
+			return false
+		}
+		for _, r := range rows {
+			if r.Status.Peek() != downloader.StatusDone {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Also capture compact Android / mobile account explorer screenshot.
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		application.AccountKeyword.Set("")
+		application.AccountResFlt.Set(ResFilterAll)
+		application.AccountTypeFlt.Set(FilterAll)
+		tt.Resize(390, 844)
+		tt.Frame()
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-mobile-account.png"))
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("signals read outside bindings (untracked): %v", u)
 	}
@@ -358,6 +707,10 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 
 func saveScreenshot(t *testing.T, tt *ui.Tester, path string) {
 	t.Helper()
+	for i := 0; i < 40 && tt.Animating(); i++ {
+		tt.Advance(25 * time.Millisecond)
+	}
+	tt.Frame()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}

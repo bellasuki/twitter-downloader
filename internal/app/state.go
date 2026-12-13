@@ -22,35 +22,52 @@ import (
 	"twitter-downloader/internal/twitter"
 )
 
-// TweetResolver abstracts tweet metadata resolution for testability.
+// TweetResolver abstracts tweet metadata and account timeline resolution for testability.
 type TweetResolver interface {
 	ResolveRef(ctx context.Context, ref twitter.TweetRef) (*twitter.Tweet, error)
 }
 
-// ThumbnailLoader fetches and decodes a media thumbnail off the main thread.
+// AccountMediaFetcher abstracts paginated account media scraping for testability.
+type AccountMediaFetcher interface {
+	FetchAccountMedia(ctx context.Context, rawHandle, cursor string, count int) (*twitter.AccountMediaPage, error)
+}
+
+// ThumbnailLoader fetches and decodes an image (thumbnail/avatar/photo) off the main thread.
 type ThumbnailLoader func(ctx context.Context, rawURL string) (ui.ImageSource, error)
 
-// PlatformHooks holds OS-level actions (file pickers, open folder, share, notifications)
-// implemented separately for desktop (Windows/macOS/Linux) and mobile (Android/iOS).
+// VideoOpener opens a stream URL into a MyGo VideoPlayer (injectable for headless tests).
+type VideoOpener func(rawURL string) (*ui.VideoPlayer, error)
+
+// PlatformHooks holds OS-level desktop/mobile actions (frameless window chrome, file pickers,
+// shell integration, and notifications).
 type PlatformHooks struct {
 	PickDirectory  func(current string) (string, error)
 	PickFFmpegFile func(current string) (string, error)
 	OpenPath       func(path string) error
 	ShowInFolder   func(path string)
 	Notify         func(title, body string)
-	SupportsFolder bool // false on mobile sandboxes where directory picker isn't applicable
+	SupportsFolder bool
+
+	// Custom frameless desktop window controls (nil on mobile/headless).
+	CustomChrome   bool
+	MinimizeWindow func()
+	ToggleMaximize func() bool
+	CloseWindow    func()
+	IsMaximized    func() bool
 }
 
 // Options configures a new App instance.
 type Options struct {
-	Resolver      TweetResolver
-	Downloader    *downloader.Manager
-	GIFConverter  *gifconv.Converter
-	ProxyRouter   *netutil.ProxyRouter
-	ConfigStore   *config.Store
-	LoadThumbnail ThumbnailLoader
-	Platform      PlatformHooks
-	OutputDir     string
+	Resolver       TweetResolver
+	AccountFetcher AccountMediaFetcher
+	Downloader     *downloader.Manager
+	GIFConverter   *gifconv.Converter
+	ProxyRouter    *netutil.ProxyRouter
+	ConfigStore    *config.Store
+	LoadThumbnail  ThumbnailLoader
+	OpenVideo      VideoOpener
+	Platform       PlatformHooks
+	OutputDir      string
 }
 
 // QualityPreference labels for the default video quality dropdown.
@@ -65,6 +82,13 @@ const (
 const (
 	GIFModeGIF = "GIF → .gif"
 	GIFModeMP4 = "GIF → .mp4"
+)
+
+// GIFEngine labels for the settings dropdown.
+const (
+	GIFEngineAutoLabel   = "内置免 ffmpeg（推荐，自动兜底）"
+	GIFEngineNativeLabel = "仅使用内置免 ffmpeg 引擎"
+	GIFEngineFFmpegLabel = "仅使用外部 ffmpeg"
 )
 
 // Concurrency labels for the concurrency dropdown.
@@ -83,13 +107,27 @@ const (
 	FilterPhoto
 )
 
+// Main navigation tabs.
+const (
+	TabLinks   = 0
+	TabAccount = 1
+	TabQueue   = 2
+)
+
 // MediaRow represents one parsed media item with its own reactive per-row signals.
 type MediaRow struct {
 	Key             string
+	TweetText       string
+	TweetURL        string
+	Likes           int64
+	Views           int64
+	CreatedAt       string
+	CreatedTS       int64
 	Item            twitter.MediaItem
 	VariantLabels   []string
 	SelectedVariant *ui.Signal[string]
 	GIFModeIdx      *ui.Signal[int] // 0 = .gif, 1 = .mp4
+	Selected        *ui.Signal[bool]
 	Thumb           *ui.Signal[ui.ImageSource]
 	ThumbLoaded     atomic.Bool
 }
@@ -136,20 +174,51 @@ type QueueRow struct {
 
 // App owns the application state, services, and reactive signals for the MyGo Native UI.
 type App struct {
-	resolver    TweetResolver
-	dlManager   *downloader.Manager
-	gifConv     *gifconv.Converter
-	proxyRouter *netutil.ProxyRouter
-	cfgStore    *config.Store
-	loadThumb   ThumbnailLoader
-	platform    PlatformHooks
+	resolver       TweetResolver
+	accountFetcher AccountMediaFetcher
+	dlManager      *downloader.Manager
+	gifConv        *gifconv.Converter
+	proxyRouter    *netutil.ProxyRouter
+	cfgStore       *config.Store
+	loadThumb      ThumbnailLoader
+	openVideo      VideoOpener
+	platform       PlatformHooks
 
-	// Input and parsing state.
+	// Top-level navigation & frameless window state.
+	ActiveTab   *ui.Signal[int] // 0 = 链接解析, 1 = 账号抓取, 2 = 下载队列
+	IsMaximized *ui.Signal[bool]
+
+	// Input and link-parsing state.
 	InputText     *ui.Signal[string]
 	Parsing       *ui.Signal[bool]
 	ParseProgress *ui.Signal[string]
 	Tweets        *ui.Signal[[]*ParsedTweetEntry]
 	ParseFailures *ui.Signal[[]ParseFailure]
+
+	// Account scraper state (managed in account_state.go).
+	AccountInput    *ui.Signal[string]
+	AccountLoading  *ui.Signal[bool]
+	AccountMoreBusy *ui.Signal[bool]
+	AccountError    *ui.Signal[string]
+	AccountProfile  *ui.Signal[*twitter.AccountProfile]
+	AccountAvatar   *ui.Signal[ui.ImageSource]
+	AccountCursor   *ui.Signal[string]
+	AccountRows     *ui.Signal[[]*MediaRow]
+	AccountTypeFlt  *ui.Signal[int]    // FilterAll / FilterVideo / FilterGIF / FilterPhoto
+	AccountDurFlt   *ui.Signal[string] // 全部时长 / 短视频 / 中等 / 长视频
+	AccountResFlt   *ui.Signal[string] // 全部分辨率 / ≥ 720p / ≥ 1080p
+	AccountSort     *ui.Signal[string] // 最新发布 / 最多点赞 / 最多播放 / 最长时长
+	AccountKeyword  *ui.Signal[string]
+	AccountSelRev   *ui.Signal[int]
+
+	// In-app preview modal state (managed in preview_state.go).
+	PreviewOpen     *ui.Signal[bool]
+	PreviewRow      *ui.Signal[*MediaRow]
+	PreviewPlayer   *ui.Signal[*ui.VideoPlayer]
+	PreviewPhoto    *ui.Signal[ui.ImageSource]
+	PreviewLoading  *ui.Signal[bool]
+	PreviewFallback *ui.Signal[string]
+	PreviewVariant  *ui.Signal[string]
 
 	// User settings signals.
 	OutputDir      *ui.Signal[string]
@@ -160,41 +229,44 @@ type App struct {
 	Concurrency    *ui.Signal[string]
 	MediaFilter    *ui.Signal[int]
 	SplitRatio     *ui.Signal[float32]
-	MobileTab      *ui.Signal[int] // 0 = 解析媒体, 1 = 下载队列 (used on compact/Android widths)
 	DarkMode       *ui.Signal[int] // 0 = 跟随系统, 1 = 浅色, 2 = 深色
 
-	// Settings dialog & Windows/Network options.
+	// Settings dialog & Windows/Network/GIF engine options.
 	SettingsOpen    *ui.Signal[bool]
 	ProxyModeLabel  *ui.Signal[string]
 	ProxyCustomURL  *ui.Signal[string]
 	ProxyStatusText *ui.Signal[string]
 	ProxyErrorText  *ui.Signal[string]
+	GIFEngineLabel  *ui.Signal[string]
+	GIFEngineStatus *ui.Signal[string]
+	GIFReady        *ui.Signal[bool]
 	FFmpegInputPath *ui.Signal[string]
+	FFmpegPath      *ui.Signal[string]
 	ClipboardWatch  *ui.Signal[bool]
 
-	// Environment status.
-	FFmpegAvailable *ui.Signal[bool]
-	FFmpegPath      *ui.Signal[string]
-
 	// Download queue state.
-	QueueRows *ui.Signal[[]*QueueRow]
-	// QueueRevision increments on queue status changes to wake lightweight aggregate counters.
+	QueueRows     *ui.Signal[[]*QueueRow]
 	QueueRevision *ui.Signal[int]
 
 	// Internal synchronization for UI context & goroutines.
-	mu             sync.Mutex
-	uiCtx          *ui.Context
-	queueByID      map[string]*QueueRow
-	lastSniffed    string
-	lastCopiedURL  string
-	parseSeq       atomic.Uint64
-	failSeq        atomic.Uint64
-	parseMu        sync.Mutex
-	parseStop      context.CancelFunc
-	thumbMu        sync.Mutex
-	thumbStop      context.CancelFunc
-	thumbCtx       context.Context
-	supportsFolder bool
+	mu               sync.Mutex
+	uiCtx            *ui.Context
+	queueByID        map[string]*QueueRow
+	lastSniffed      string
+	lastCopiedURL    string
+	parseSeq         atomic.Uint64
+	failSeq          atomic.Uint64
+	accountSeq       atomic.Uint64
+	previewSeq       atomic.Uint64
+	parseMu          sync.Mutex
+	parseStop        context.CancelFunc
+	accountMu        sync.Mutex
+	accountStop      context.CancelFunc
+	thumbMu          sync.Mutex
+	thumbStop        context.CancelFunc
+	thumbCtx         context.Context
+	previewProxyStop func()
+	supportsFolder   bool
 }
 
 // New constructs an App ready to attach to a MyGo window (Windows/Desktop/Android) or ui.NewTester.
@@ -218,13 +290,31 @@ func New(opts Options) *App {
 		if saved.FFmpegPath != "" {
 			gifConverter.SetCustomPath(saved.FFmpegPath)
 		}
+		if saved.GIFEngine != "" {
+			gifConverter.SetEngine(gifconv.Engine(saved.GIFEngine))
+		}
 	}
 
+	var defaultRes *twitter.Resolver
 	resolver := opts.Resolver
 	if resolver == nil {
-		resolver = twitter.NewResolver(
+		defaultRes = twitter.NewResolver(
 			twitter.WithHTTPClient(proxyRouter.NewHTTPClient(20 * time.Second)),
 		)
+		resolver = defaultRes
+	}
+
+	accountFetcher := opts.AccountFetcher
+	if accountFetcher == nil {
+		if defaultRes != nil {
+			accountFetcher = defaultRes
+		} else if af, ok := resolver.(AccountMediaFetcher); ok {
+			accountFetcher = af
+		} else {
+			accountFetcher = twitter.NewResolver(
+				twitter.WithHTTPClient(proxyRouter.NewHTTPClient(20 * time.Second)),
+			)
+		}
 	}
 
 	dlManager := opts.Downloader
@@ -241,6 +331,11 @@ func New(opts Options) *App {
 		loadThumb = defaultThumbnailLoader(proxyRouter.NewHTTPClient(15 * time.Second))
 	}
 
+	openVid := opts.OpenVideo
+	if openVid == nil {
+		openVid = defaultVideoOpener
+	}
+
 	outDir := strings.TrimSpace(opts.OutputDir)
 	if outDir == "" {
 		outDir = strings.TrimSpace(saved.OutputDir)
@@ -249,12 +344,12 @@ func New(opts Options) *App {
 		outDir = DefaultOutputDir()
 	}
 
-	ffmpegAvail := gifConverter.Available()
+	gifReady := gifConverter.Available()
 	defaultGIFMode := saved.DefaultGIFMode
 	if defaultGIFMode != GIFModeGIF && defaultGIFMode != GIFModeMP4 {
 		defaultGIFMode = GIFModeGIF
 	}
-	if !ffmpegAvail {
+	if !gifReady {
 		defaultGIFMode = GIFModeMP4
 	}
 
@@ -268,13 +363,18 @@ func New(opts Options) *App {
 
 	a := &App{
 		resolver:       resolver,
+		accountFetcher: accountFetcher,
 		dlManager:      dlManager,
 		gifConv:        gifConverter,
 		proxyRouter:    proxyRouter,
 		cfgStore:       cfgStore,
 		loadThumb:      loadThumb,
+		openVideo:      openVid,
 		platform:       opts.Platform,
 		supportsFolder: opts.Platform.SupportsFolder || opts.Platform.PickDirectory != nil,
+
+		ActiveTab:   ui.NewSignal(TabLinks),
+		IsMaximized: ui.NewSignal(false),
 
 		InputText:     ui.NewSignal(""),
 		Parsing:       ui.NewSignal(false),
@@ -284,6 +384,29 @@ func New(opts Options) *App {
 			return slices.Equal(x, y)
 		}),
 
+		AccountInput:    ui.NewSignal(""),
+		AccountLoading:  ui.NewSignal(false),
+		AccountMoreBusy: ui.NewSignal(false),
+		AccountError:    ui.NewSignal(""),
+		AccountProfile:  ui.NewSignal[*twitter.AccountProfile](nil),
+		AccountAvatar:   ui.NewSignal[ui.ImageSource](nil),
+		AccountCursor:   ui.NewSignal(""),
+		AccountRows:     ui.NewSignalFunc([]*MediaRow(nil), slices.Equal),
+		AccountTypeFlt:  ui.NewSignal(FilterAll),
+		AccountDurFlt:   ui.NewSignal(DurFilterAll),
+		AccountResFlt:   ui.NewSignal(ResFilterAll),
+		AccountSort:     ui.NewSignal(SortNewest),
+		AccountKeyword:  ui.NewSignal(""),
+		AccountSelRev:   ui.NewSignal(0),
+
+		PreviewOpen:     ui.NewSignal(false),
+		PreviewRow:      ui.NewSignal[*MediaRow](nil),
+		PreviewPlayer:   ui.NewSignal[*ui.VideoPlayer](nil),
+		PreviewPhoto:    ui.NewSignal[ui.ImageSource](nil),
+		PreviewLoading:  ui.NewSignal(false),
+		PreviewFallback: ui.NewSignal(""),
+		PreviewVariant:  ui.NewSignal(""),
+
 		OutputDir:      ui.NewSignal(outDir),
 		DefaultQuality: ui.NewSignal(saved.DefaultQuality),
 		DefaultGIFMode: ui.NewSignal(defaultGIFMode),
@@ -292,7 +415,6 @@ func New(opts Options) *App {
 		Concurrency:    ui.NewSignal(saved.Concurrency),
 		MediaFilter:    ui.NewSignal(FilterAll),
 		SplitRatio:     ui.NewSignal[float32](58),
-		MobileTab:      ui.NewSignal(0),
 		DarkMode:       ui.NewSignal(saved.ThemeMode),
 
 		SettingsOpen:    ui.NewSignal(false),
@@ -300,11 +422,12 @@ func New(opts Options) *App {
 		ProxyCustomURL:  ui.NewSignal(activeCustom),
 		ProxyStatusText: ui.NewSignal(proxyRouter.ActiveSummary("https://api.fxtwitter.com")),
 		ProxyErrorText:  ui.NewSignal(""),
+		GIFEngineLabel:  ui.NewSignal(gifEngineToLabel(gifconv.Engine(saved.GIFEngine))),
+		GIFEngineStatus: ui.NewSignal(gifConverter.EngineSummary()),
+		GIFReady:        ui.NewSignal(gifReady),
 		FFmpegInputPath: ui.NewSignal(saved.FFmpegPath),
-		ClipboardWatch:  ui.NewSignal(saved.ClipboardWatch),
-
-		FFmpegAvailable: ui.NewSignal(ffmpegAvail),
 		FFmpegPath:      ui.NewSignal(gifConverter.Path()),
+		ClipboardWatch:  ui.NewSignal(saved.ClipboardWatch),
 
 		QueueRows:     ui.NewSignalFunc([]*QueueRow(nil), slices.Equal),
 		QueueRevision: ui.NewSignal(0),
@@ -330,14 +453,23 @@ func DefaultOutputDir() string {
 	return filepath.Join(home, "Downloads", "X-Downloads")
 }
 
-// Close cancels background parsing, thumbnail loading, and active downloads.
+// Close cancels background parsing, account fetching, preview players, thumbnail loading, and downloads.
 func (a *App) Close() {
+	a.closePreviewPlayer()
+
 	a.parseMu.Lock()
 	if a.parseStop != nil {
 		a.parseStop()
 		a.parseStop = nil
 	}
 	a.parseMu.Unlock()
+
+	a.accountMu.Lock()
+	if a.accountStop != nil {
+		a.accountStop()
+		a.accountStop = nil
+	}
+	a.accountMu.Unlock()
 
 	a.thumbMu.Lock()
 	if a.thumbStop != nil {
@@ -365,6 +497,25 @@ func (a *App) postToUI(fn func()) {
 	}
 }
 
+// Window control actions for the custom frameless title bar.
+func (a *App) MinimizeWindow() {
+	if a.platform.MinimizeWindow != nil {
+		a.platform.MinimizeWindow()
+	}
+}
+
+func (a *App) ToggleMaximizeWindow() {
+	if a.platform.ToggleMaximize != nil {
+		a.IsMaximized.Set(a.platform.ToggleMaximize())
+	}
+}
+
+func (a *App) CloseWindow() {
+	if a.platform.CloseWindow != nil {
+		a.platform.CloseWindow()
+	}
+}
+
 // SaveConfig persists current user settings to disk if a config.Store is attached.
 func (a *App) SaveConfig() {
 	if a.cfgStore == nil {
@@ -375,6 +526,7 @@ func (a *App) SaveConfig() {
 		OutputDir:      a.OutputDir.Peek(),
 		ProxyMode:      string(mode),
 		ProxyURL:       customURL,
+		GIFEngine:      string(gifEngineFromLabel(a.GIFEngineLabel.Peek())),
 		FFmpegPath:     strings.TrimSpace(a.FFmpegInputPath.Peek()),
 		DefaultQuality: a.DefaultQuality.Peek(),
 		DefaultGIFMode: a.DefaultGIFMode.Peek(),
@@ -405,10 +557,43 @@ func parseConcurrency(label string) int {
 	}
 }
 
-// OpenSettings opens the settings dialog and refreshes detected system proxy summary.
+func gifEngineToLabel(e gifconv.Engine) string {
+	switch e {
+	case gifconv.EngineNative:
+		return GIFEngineNativeLabel
+	case gifconv.EngineFFmpeg:
+		return GIFEngineFFmpegLabel
+	default:
+		return GIFEngineAutoLabel
+	}
+}
+
+func gifEngineFromLabel(label string) gifconv.Engine {
+	switch {
+	case strings.Contains(label, "仅使用内置"):
+		return gifconv.EngineNative
+	case strings.Contains(label, "外部 ffmpeg"):
+		return gifconv.EngineFFmpeg
+	default:
+		return gifconv.EngineAuto
+	}
+}
+
+// ApplyGIFEngine applies the selected GIF transcode engine and updates UI status pills.
+func (a *App) ApplyGIFEngine(label string) {
+	eng := gifEngineFromLabel(label)
+	a.gifConv.SetEngine(eng)
+	a.GIFReady.Set(a.gifConv.Available())
+	a.GIFEngineStatus.Set(a.gifConv.EngineSummary())
+	a.SaveConfig()
+}
+
+// OpenSettings opens the settings dialog and refreshes detected system proxy & GIF engine status.
 func (a *App) OpenSettings() {
 	a.ProxyErrorText.Set("")
 	a.ProxyStatusText.Set(a.proxyRouter.ActiveSummary("https://api.fxtwitter.com"))
+	a.GIFReady.Set(a.gifConv.Available())
+	a.GIFEngineStatus.Set(a.gifConv.EngineSummary())
 	a.SettingsOpen.Set(true)
 }
 
@@ -429,26 +614,25 @@ func (a *App) ApplyProxySettings() {
 	showToast(c, "网络代理已生效："+summary)
 }
 
-// RefreshFFmpeg applies the custom ffmpeg input path (or auto-detects when empty).
+// RefreshFFmpeg applies the optional custom ffmpeg input path (or auto-detects when empty).
 func (a *App) RefreshFFmpeg() {
 	c := ui.Current()
 	custom := strings.TrimSpace(a.FFmpegInputPath.Peek())
 	resolved := a.gifConv.SetCustomPath(custom)
-	avail := resolved != ""
-	a.FFmpegAvailable.Set(avail)
 	a.FFmpegPath.Set(resolved)
-	if avail && a.DefaultGIFMode.Peek() == GIFModeMP4 && custom != "" {
-		a.DefaultGIFMode.Set(GIFModeGIF)
-	}
+	a.GIFReady.Set(a.gifConv.Available())
+	a.GIFEngineStatus.Set(a.gifConv.EngineSummary())
 	a.SaveConfig()
-	if avail {
-		showToast(c, "已检测到 ffmpeg："+filepath.Base(resolved))
+	if resolved != "" {
+		showToast(c, "已检测到可选 ffmpeg："+filepath.Base(resolved))
+	} else if a.gifConv.Available() {
+		showToast(c, "未检测到外部 ffmpeg，将使用内置免 ffmpeg 引擎")
 	} else {
-		showErrorToast(c, "未找到可用的 ffmpeg", "可安装 ffmpeg（"+gifconv.InstallHint()+"）或手动选择 ffmpeg.exe")
+		showErrorToast(c, "未找到可用的 ffmpeg", "可安装 ffmpeg（"+gifconv.InstallHint()+"）或切换为内置引擎")
 	}
 }
 
-// PickFFmpegFile opens a native file dialog to choose ffmpeg.exe.
+// PickFFmpegFile opens a native file dialog to choose optional ffmpeg.exe.
 func (a *App) PickFFmpegFile() {
 	c := ui.Current()
 	if a.platform.PickFFmpegFile == nil {
@@ -474,7 +658,6 @@ func (a *App) PickFFmpegFile() {
 }
 
 // HandleClipboardChange responds to OS clipboard changes when ClipboardWatch is enabled.
-// Safe to call from any goroutine.
 func (a *App) HandleClipboardChange(text string) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -506,6 +689,7 @@ func (a *App) HandleClipboardChange(text string) {
 		} else if !strings.Contains(cur, trimmed) {
 			a.InputText.Set(cur + "\n" + trimmed)
 		}
+		a.ActiveTab.Set(TabLinks)
 		if a.uiCtx != nil {
 			showToast(a.uiCtx, fmt.Sprintf("已自动捕获剪贴板中的 %d 条推特链接", len(refs)))
 		}
@@ -513,13 +697,13 @@ func (a *App) HandleClipboardChange(text string) {
 }
 
 // IngestExternalURLs accepts tweet URLs from Windows second-instance CLI arguments or Android Share intents.
-// Safe to call from any goroutine.
 func (a *App) IngestExternalURLs(raw string) {
 	refs := twitter.ExtractRefs(raw)
 	if len(refs) == 0 {
 		return
 	}
 	a.postToUI(func() {
+		a.ActiveTab.Set(TabLinks)
 		a.InputText.Set(strings.TrimSpace(raw))
 		if a.uiCtx != nil && !a.Parsing.Peek() {
 			a.parseRefs(a.uiCtx, refs)
@@ -557,7 +741,7 @@ func (a *App) PasteFromClipboard() {
 	}
 }
 
-// ClearInput clears the input box.
+// ClearInput clears the link input box.
 func (a *App) ClearInput() {
 	a.InputText.Set("")
 }
@@ -629,7 +813,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 
 	defaultMaxH := maxHeightFromQuality(a.DefaultQuality.Peek())
 	defaultGIFIdx := 0
-	if a.DefaultGIFMode.Peek() == GIFModeMP4 || !a.FFmpegAvailable.Peek() {
+	if a.DefaultGIFMode.Peek() == GIFModeMP4 || !a.GIFReady.Peek() {
 		defaultGIFIdx = 1
 	}
 
@@ -740,7 +924,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 			if len(addedTweets) > 0 {
 				showToast(c, fmt.Sprintf("成功解析 %d 条推文，共发现 %d 个媒体项", len(addedTweets), mediaCount))
 			} else if len(newFailures) > 0 {
-				showErrorToast(c, "解析未获取到可下载媒体", "如遇网络超时，请点击右上角「设置」检查系统或自定义代理")
+				showErrorToast(c, "解析未获取到可下载媒体", "如遇网络超时，请点击顶部「设置」检查系统或自定义代理")
 			} else {
 				showToast(c, "这些推文已在解析列表中")
 			}
@@ -748,8 +932,8 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 	}()
 }
 
-func buildParsedTweetEntry(tw *twitter.Tweet, defaultMaxH int, defaultGIFIdx int) *ParsedTweetEntry {
-	all := tw.AllMedia(true)
+func buildMediaRowsForTweet(tw *twitter.Tweet, includeQuote bool, defaultMaxH int, defaultGIFIdx int, prefix string) []*MediaRow {
+	all := tw.AllMedia(includeQuote)
 	rows := make([]*MediaRow, 0, len(all))
 	for i, m := range all {
 		labels := make([]string, 0, len(m.Variants))
@@ -757,20 +941,31 @@ func buildParsedTweetEntry(tw *twitter.Tweet, defaultMaxH int, defaultGIFIdx int
 			labels = append(labels, v.Label)
 		}
 		preferred := m.SelectVariantByMaxHeight(defaultMaxH)
-		rowKey := fmt.Sprintf("%s:%s:%d:%t", tw.ID, m.ID, i, m.FromQuote)
+		rowKey := fmt.Sprintf("%s%s:%s:%d:%t", prefix, tw.ID, m.ID, i, m.FromQuote)
 		rows = append(rows, &MediaRow{
 			Key:             rowKey,
+			TweetText:       tw.Text,
+			TweetURL:        tw.URL,
+			Likes:           tw.Likes,
+			Views:           tw.Views,
+			CreatedAt:       tw.CreatedAt,
+			CreatedTS:       tw.CreatedTimestamp,
 			Item:            m,
 			VariantLabels:   labels,
 			SelectedVariant: ui.NewSignal(preferred.Label),
 			GIFModeIdx:      ui.NewSignal(defaultGIFIdx),
+			Selected:        ui.NewSignal(false),
 			Thumb:           ui.NewSignal[ui.ImageSource](nil),
 		})
 	}
+	return rows
+}
+
+func buildParsedTweetEntry(tw *twitter.Tweet, defaultMaxH int, defaultGIFIdx int) *ParsedTweetEntry {
 	return &ParsedTweetEntry{
 		Key:   tw.ID,
 		Tweet: tw,
-		Rows:  rows,
+		Rows:  buildMediaRowsForTweet(tw, true, defaultMaxH, defaultGIFIdx, "link:"),
 	}
 }
 
@@ -797,7 +992,7 @@ func defaultThumbnailLoader(client *http.Client) ThumbnailLoader {
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MyGoTwitterDownloader/1.0)")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MyGoTwitterDownloader/2.0)")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -806,7 +1001,7 @@ func defaultThumbnailLoader(client *http.Client) ThumbnailLoader {
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("thumbnail HTTP %d", resp.StatusCode)
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if err != nil {
 			return nil, err
 		}
@@ -814,7 +1009,7 @@ func defaultThumbnailLoader(client *http.Client) ThumbnailLoader {
 	}
 }
 
-// MediaRowVisible reports whether a media row matches the active IncludeQuote and MediaFilter signals.
+// MediaRowVisible reports whether a link-parsed media row matches active IncludeQuote & MediaFilter signals.
 func (a *App) MediaRowVisible(row *MediaRow) bool {
 	if row.Item.FromQuote && !a.IncludeQuote.Get() {
 		return false
@@ -861,7 +1056,7 @@ func (a *App) RemoveTweet(tweetID string) {
 	a.Tweets.Set(out)
 }
 
-// EnqueueMedia adds a single parsed media item to the concurrent download queue.
+// EnqueueMedia adds a single media item (from either Link Parser or Account Explorer) to the download queue.
 func (a *App) EnqueueMedia(row *MediaRow) {
 	c := ui.Current()
 	if row == nil {
@@ -874,8 +1069,8 @@ func (a *App) EnqueueMedia(row *MediaRow) {
 	}
 
 	convertGIF := row.Item.Type == twitter.MediaGIF && row.GIFModeIdx.Peek() == 0
-	if convertGIF && !a.FFmpegAvailable.Peek() {
-		showErrorToast(c, "未检测到 ffmpeg", fmt.Sprintf("转为 .gif 需要 ffmpeg（可运行 %s 安装，或在设置中指定 ffmpeg.exe），或切换为「原画 MP4」", gifconv.InstallHint()))
+	if convertGIF && !a.GIFReady.Peek() {
+		showErrorToast(c, "GIF 转码引擎不可用", "请在设置中切换为「内置免 ffmpeg 引擎」或切换为「原画 MP4」直接保存")
 		return
 	}
 
@@ -897,54 +1092,61 @@ func (a *App) EnqueueMedia(row *MediaRow) {
 	showToast(c, fmt.Sprintf("已加入下载队列：%s", snap.Filename))
 }
 
-// EnqueueAllVisible adds every currently visible parsed media item to the download queue.
+// EnqueueAllVisible adds every currently visible link-parsed media item to the download queue.
 func (a *App) EnqueueAllVisible() {
 	c := ui.Current()
 	tweets := a.Tweets.Peek()
-	outDir := a.OutputDir.Peek()
-	preset := gifconv.PresetFromLabel(a.GIFPresetLabel.Peek())
-	ffmpegOK := a.FFmpegAvailable.Peek()
-
-	count := 0
-	skippedGIF := 0
+	var rows []*MediaRow
 	for _, entry := range tweets {
 		for _, row := range entry.Rows {
-			if !a.MediaRowVisiblePeek(row) {
-				continue
+			if a.MediaRowVisiblePeek(row) {
+				rows = append(rows, row)
 			}
-			v := row.SelectedVariantValue()
-			if v.URL == "" {
-				continue
-			}
-			convertGIF := row.Item.Type == twitter.MediaGIF && row.GIFModeIdx.Peek() == 0
-			if convertGIF && !ffmpegOK {
-				convertGIF = false
-				skippedGIF++
-			}
-			req := downloader.Request{
-				TweetID:      row.Item.TweetID,
-				AuthorHandle: row.Item.AuthorHandle,
-				MediaIndex:   row.Item.Index,
-				MediaType:    row.Item.Type,
-				MediaURL:     v.URL,
-				Container:    v.Container,
-				QualityTag:   v.QualityTag(),
-				OutputDir:    outDir,
-				ConvertToGIF: convertGIF,
-				GIFPreset:    preset,
-			}
-			snap := a.dlManager.Enqueue(req)
-			a.ensureQueueRow(snap)
-			count++
 		}
+	}
+	a.enqueueRowsBatch(c, rows)
+}
+
+func (a *App) enqueueRowsBatch(c *ui.Context, rows []*MediaRow) {
+	outDir := a.OutputDir.Peek()
+	preset := gifconv.PresetFromLabel(a.GIFPresetLabel.Peek())
+	gifOK := a.GIFReady.Peek()
+
+	count := 0
+	fallbackMP4 := 0
+	for _, row := range rows {
+		v := row.SelectedVariantValue()
+		if v.URL == "" {
+			continue
+		}
+		convertGIF := row.Item.Type == twitter.MediaGIF && row.GIFModeIdx.Peek() == 0
+		if convertGIF && !gifOK {
+			convertGIF = false
+			fallbackMP4++
+		}
+		req := downloader.Request{
+			TweetID:      row.Item.TweetID,
+			AuthorHandle: row.Item.AuthorHandle,
+			MediaIndex:   row.Item.Index,
+			MediaType:    row.Item.Type,
+			MediaURL:     v.URL,
+			Container:    v.Container,
+			QualityTag:   v.QualityTag(),
+			OutputDir:    outDir,
+			ConvertToGIF: convertGIF,
+			GIFPreset:    preset,
+		}
+		snap := a.dlManager.Enqueue(req)
+		a.ensureQueueRow(snap)
+		count++
 	}
 
 	if count == 0 {
 		showToast(c, "当前没有可下载的媒体项")
 		return
 	}
-	if skippedGIF > 0 {
-		showToast(c, fmt.Sprintf("已加入 %d 个任务（未检测到 ffmpeg，%d 个 GIF 将保存为 MP4）", count, skippedGIF))
+	if fallbackMP4 > 0 {
+		showToast(c, fmt.Sprintf("已加入 %d 个任务（%d 个 GIF 将保存为 MP4）", count, fallbackMP4))
 	} else {
 		showToast(c, fmt.Sprintf("已批量加入 %d 个下载任务", count))
 	}
@@ -1166,7 +1368,7 @@ func formatQueueDetail(snap downloader.Snapshot) string {
 		}
 		return b.String()
 	case downloader.StatusConverting:
-		return "正在使用 ffmpeg 优化调色板并转为 .gif…"
+		return "正在优化自适应调色板并转为 .gif…"
 	case downloader.StatusDone:
 		if snap.TotalBytes > 0 {
 			return fmt.Sprintf("已完成 · %s", twitter.FormatBytes(snap.TotalBytes))

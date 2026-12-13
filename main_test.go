@@ -9,8 +9,15 @@ import (
 )
 
 func TestMainAppViewAndMenu(t *testing.T) {
+	var minimized, toggledMax, closed bool
 	application := app.New(app.Options{
 		OutputDir: t.TempDir(),
+		Platform: app.PlatformHooks{
+			CustomChrome:   true,
+			MinimizeWindow: func() { minimized = true },
+			ToggleMaximize: func() bool { toggledMax = true; return true },
+			CloseWindow:    func() { closed = true },
+		},
 	})
 
 	menu := buildMenu(application)
@@ -18,15 +25,29 @@ func TestMainAppViewAndMenu(t *testing.T) {
 		t.Fatal("buildMenu returned nil")
 	}
 
-	tt := ui.NewTester(application.View, 1120, 760)
+	tt := ui.NewTester(application.View, 1180, 780)
 	defer tt.Close()
 
-	if !tt.HasText("X / 推特视频 & GIF 下载器") {
-		t.Errorf("expected app title in view, got texts: %q", tt.Texts())
+	for _, want := range []string{"XFlow", "v2.0", "链接解析", "账号抓取", "下载队列", "解析链接"} {
+		if !tt.HasText(want) {
+			t.Errorf("expected %q in view, got texts: %q", want, tt.Texts())
+		}
 	}
-	if !tt.HasText("解析链接") {
-		t.Errorf("expected parse button in view, got texts: %q", tt.Texts())
+
+	// Verify custom frameless window caption buttons dispatch to platform hooks.
+	if err := tt.Click("最小化"); err != nil {
+		t.Fatal(err)
 	}
+	if err := tt.Click("最大化"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("关闭窗口"); err != nil {
+		t.Fatal(err)
+	}
+	if !minimized || !toggledMax || !closed {
+		t.Errorf("custom caption hooks not triggered: min=%v max=%v close=%v", minimized, toggledMax, closed)
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("signals read outside bindings: %v", u)
 	}

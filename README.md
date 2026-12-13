@@ -1,41 +1,46 @@
-# X / 推特视频 & GIF 下载器（MyGo Native UI）
+# XFlow — X / 推特视频 & GIF 下载器 v2.0（MyGo Native UI）
 
-基于 [MyGo](https://mygo.run/) (`v1.0.0-beta.12`) 构建的纯 Go 原生应用：**专注 Windows 桌面体验，同时采用响应式 UI 与平台解耦架构，便于后续直接扩展 Android App**。
+基于 [MyGo](https://mygo.run/) (`v1.0.0-beta.12`) 构建的纯 Go 原生应用（**零 cgo、零 WebView、Windows 免 ffmpeg**）：专注 Windows 桌面体验，同时保留响应式 UI 与平台解耦架构，便于后续直接打包 Android App。
 
-## 核心特性
+## v2.0 核心特性
 
-### Windows 桌面优先体验
-- **自动适配 Windows 系统代理 + 自定义代理**：
-  - 默认通过 `mygo/netproxy` 自动读取 Windows WinHTTP 系统代理（支持 Clash / v2rayN / PAC / WPAD），也支持在「设置」中一键切换自定义 `HTTP` / `SOCKS5` 代理或直连，无需重启立即生效。
-- **静默 `ffmpeg` 真 GIF 转码与自动寻址**：
-  - 自动检索程序同级目录（便携版旁置 `ffmpeg.exe`）、`PATH`、WinGet (`Gyan.FFmpeg`)、Scoop、Chocolatey 与 `C:\ffmpeg\bin`，并支持在设置中手动选择 `ffmpeg.exe`。
-  - Windows 下通过 `HideWindow` 静默调用 `ffmpeg.exe`，转码 GIF 时不会弹出黑色命令行窗口。
-- **设置持久化与原生体验**：
-  - 自动保存保存目录、代理配置、清晰度、GIF 规格、并发数、主题与剪贴板嗅探开关到 `%APPDATA%\Twitter Downloader\config.json`。
-  - 单实例防多开（再次打开或命令行传入推文链接时自动唤起已有窗口并解析）。
-  - 支持可选的**剪贴板自动嗅探**（复制推特链接时自动捕获填入）、系统目录选择、资源管理器定位文件、桌面完成通知、浅色/深色主题无白屏启动。
+### 1. 零 `ffmpeg` 原生 MP4 → 真 `.gif` 引擎
+- **开箱即用，无需下载或配置 `ffmpeg.exe`**：
+  - Windows 端默认调用 MyGo 内置的 `ui/video.NewReader`（底层直连 Windows 系统自带的 **Media Foundation `mfreadwrite.dll`**，硬件/系统级解码 H.264 MP4，零外部依赖）。
+  - 纯 Go 实现 YUV (`NV12`/`I420`, BT.601/BT.709/BT.2020) → RGBA 转换、**255 色中位切分自适应调色板（Median-Cut）**、**Floyd-Steinberg 误差扩散抖动**与**帧间差异最小矩形裁剪压缩**，生成高画质、小体积的标准 `.gif`。
+  - 设置中保留「内置免 ffmpeg（推荐，自动兜底）/ 仅内置原生引擎 / 外部 ffmpeg」三档模式切换。
 
-### 核心下载能力
-- **多源免登录解析与自动容灾**：`FxTwitter → vxTwitter → Twitter Syndication API`，支持 `x.com`、`twitter.com`、`fxtwitter`、`vxtwitter`、`fixupx`、`fixvx`、`t.co` 短链及纯推文 ID，支持多行批量提取去重。
-- **多清晰度视频 & 多媒体 / 引用推文**：自动过滤 HLS，支持 4K / 1080p / 720p / 480p 独立切换；支持视频、GIF、高清原图与引用推文媒体提取。
-- **并发队列**：可调 1 / 2 / 3 / 5 并发，实时进度条/速率、单任务取消/重试、`.part` 原子落盘与重名自动编号。
+### 2. 按账号批量抓取媒体（预览 · 多维筛选 · 排序 · 批量下载）
+- **免登录账号抓取**：输入 `@handle`、用户名或主页链接（如 `@SpaceX`、`https://x.com/NASA`），展示头像、认证徽章、粉丝数与总媒体数，支持分页「加载更多」。
+- **多维筛选与排序**：支持按类型（全部 / 视频 / GIF / 图片）、时长（≤30s / 30s-2m / >2m）、分辨率（≥720p / ≥1080p）、文案关键词即时过滤，并支持按最新发布 / 最多点赞 / 最多播放 / 最长时长排序。
+- **应用内高清预览弹窗**：点击缩略图或「预览」弹出深色影院级模态窗口，Windows 下调用原生 GPU 视频播放器（`ui.Video` / Media Foundation）流畅播放，支持进度条拖拽、播放/暂停、静音、在线切换清晰度、GIF 循环播放，且在自定义 HTTP/SOCKS5 代理下自动通过本地回环代理无缝拉流预览。
+- **多选批量入队**：支持单卡勾选、「全选当前 / 取消全选」与「批量下载已选」。
 
-### Android 扩展就绪架构
-- 全部业务逻辑（`internal/twitter`、`internal/downloader`、`internal/gifconv`、`internal/netutil`、`internal/config`）均为零 cgo 纯 Go，桌面与移动端 100% 复用。
-- `internal/app` 界面已支持**响应式自适应布局**：宽屏（`>= 780dp`，Windows 桌面）为左右分栏；窄屏（`< 780dp`，Android 手机）自动切换为「已解析媒体 / 下载队列」标签页布局并适配 `SafeArea` 安全区。
-- 平台适配已通过构建标签解耦为 [platform_desktop.go](platform_desktop.go)（Windows / macOS / Linux）与 [platform_mobile.go](platform_mobile.go)（Android / iOS，已对接 `mygo.Share` 与应用目录）。
+### 3. 去原生标题栏的现代桌面 UI 与 GPU 弹簧动效
+- **自定义无边框窗口**：隐藏 Windows 原生标题栏与系统按钮（`TitleBarHidden` + `HideWindowButtons`），保留 Windows 11 原生圆角、阴影、贴边分屏（Aero Snap）与缩放；顶部 48px 自绘一体化导航栏支持拖拽移动、双击最大化，以及自定义最小化 / 最大化还原 / 关闭按钮。
+- **精细动效与交互反馈**：基于 `ui.Animate` 的 GPU 弹簧过渡（悬停上浮、按压缩放、卡片入场/退场位移、播放图标弹性放大、选中态发光高亮），配套 21 枚内联矢量 SVG 图标与深邃黑 / 明亮白自适应双主题。
+
+### 4. Windows 网络代理 & 核心下载能力
+- **自动适配系统代理 + 自定义代理**：默认通过 `mygo/netproxy` 自动读取 Windows WinHTTP 系统代理（Clash / v2rayN / PAC / WPAD），也可在「设置」中一键切换自定义 `HTTP` / `SOCKS5` 代理或直连。
+- **链接多源容灾解析**：`FxTwitter → vxTwitter → Twitter Syndication API`，支持 `x.com`、`twitter.com`、`fxtwitter`、`vxtwitter`、`fixupx`、`t.co` 短链及纯推文 ID，支持多行批量解析与引用推文提取。
+- **并发队列与持久化**：支持 1 / 2 / 3 / 5 并发、进度/速率监控、取消/重试、`.part` 原子落盘、重名自动编号、可选剪贴板链接自动嗅探、单实例唤起，配置自动保存至 `%APPDATA%\Twitter Downloader\config.json`。
+
+### 5. Android 扩展就绪架构
+- 全部核心包（`internal/twitter`、`internal/downloader`、`internal/gifconv`、`internal/netutil`、`internal/config`）均为零 cgo 纯 Go，桌面与移动端 100% 复用。
+- `internal/app` 具备响应式断点布局（`< 780dp` 自动切换移动端三标签布局并适配 `SafeArea`），平台能力解耦于 [platform_desktop.go](platform_desktop.go) 与 [platform_mobile.go](platform_mobile.go)。
 
 ---
 
 ## 开发与构建
 
-需要 **Go 1.27.3+**（`go.mod` 自动切换工具链）。
-
-### Windows 构建（可在 Windows 或 Linux/macOS 无 cgo 交叉编译）
+需要 **Go 1.27.3+**（`go.mod` 自动管理工具链）。
 
 ```bash
-# 运行全部测试（含无窗口 Native UI 桌面 + 移动端布局测试）
+# 运行全部测试（含 Native UI 桌面 + 账号抓取 + 预览 + 移动端测试）
 CGO_ENABLED=0 go test -v ./...
+
+# 竞态检测（核心逻辑包）
+go test -race ./internal/netutil ./internal/config ./internal/twitter ./internal/gifconv ./internal/downloader
 
 # MyGo 静态检查（信号绑定与视图规范）
 go tool mygo vet .
@@ -43,25 +48,17 @@ go tool mygo vet .
 # Windows 开发运行（热重载）
 go tool mygo dev
 
-# 构建 Windows 安装包（NSIS）+ 单文件绿色版
+# 构建 Windows 安装包（NSIS）+ 单文件绿色版（支持 Linux/macOS 无 cgo 交叉编译）
 go tool mygo build -platform windows/amd64
 ```
 
-### Android 后续构建（需安装 Android Studio SDK + NDK）
+### Android 后续构建（需安装 Android SDK + NDK）
 
 ```bash
-go tool mygo doctor                  # 检查 ANDROID_HOME / NDK / JDK
-go tool mygo dev -platform android   # 部署到真机或模拟器热重载调试
-go tool mygo build -platform android # 打包 .apk 与 .aab
+go tool mygo doctor
+go tool mygo dev -platform android
+go tool mygo build -platform android
 ```
-
-### Windows 安装 `ffmpeg`（用于真 `.gif` 转码）
-
-```powershell
-winget install Gyan.FFmpeg
-```
-
-或将下载好的 `ffmpeg.exe` 直接放在 `Twitter Downloader.exe` 同级目录下即可自动识别。
 
 ---
 
@@ -70,14 +67,14 @@ winget install Gyan.FFmpeg
 ```text
 twitter-downloader/
 ├── main.go                       # 跨平台统一入口
-├── platform_desktop.go           # Windows/桌面端单实例、系统对话框、剪贴板监听、原生菜单
-├── platform_mobile.go            # Android/iOS 移动端平台适配（Share / 应用存储目录）
-├── mygo.json                     # MyGo 应用与 Android/桌面元数据配置
+├── platform_desktop.go           # Windows 无边框窗口、自定义标题栏控制、单实例、剪贴板监听、系统对话框
+├── platform_mobile.go            # Android/iOS 移动端适配（Share / 应用存储目录）
+├── mygo.json                     # MyGo 应用与 Android/桌面元数据（v2.0.0）
 └── internal/
     ├── netutil/                  # 动态代理路由（Windows WinHTTP 系统代理 / 自定义 HTTP & SOCKS5 / 直连）
     ├── config/                   # 原子写入 JSON 配置持久化
-    ├── twitter/                  # URL 批量解析、FxTwitter / vxTwitter / Syndication 多源提取
-    ├── gifconv/                  # ffmpeg 自动发现、Windows 静默调用、调色板优化 MP4 → GIF
+    ├── twitter/                  # 推文多源解析 + 账号资料与分页媒体抓取（FxTwitter v2）
+    ├── gifconv/                  # 零 ffmpeg 原生 MP4 → GIF 引擎（Media Foundation + 纯 Go 自适应调色板）及可选 ffmpeg 兜底
     ├── downloader/               # 并发下载队列、原子落盘、进度/取消/重试
-    └── app/                      # MyGo Native UI 响应式视图（桌面分栏 + 移动标签页 + 设置弹窗）
+    └── app/                      # XFlow v2.0 MyGo Native UI（无边框标题栏、账号抓取墙、影院预览弹窗、GPU 弹簧动效）
 ```

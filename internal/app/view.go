@@ -13,8 +13,8 @@ import (
 	"twitter-downloader/internal/twitter"
 )
 
-// View renders the complete MyGo Native UI. It adapts automatically between
-// Windows/Desktop split view (>= 780dp) and compact/Android tabbed view (< 780dp).
+// View renders the complete MyGo Native UI with custom frameless window chrome on desktop
+// and an adaptive tabbed mobile interface on narrow/Android viewports.
 func (a *App) View() {
 	c := ui.Current()
 	a.bindContext(c)
@@ -23,7 +23,7 @@ func (a *App) View() {
 		a.Close()
 	})
 
-	// Apply light/dark/system theme initially and whenever DarkMode changes.
+	// Apply saved/toggled theme immediately and reactively.
 	ui.Effect(func() {
 		switch a.DarkMode.Get() {
 		case 1:
@@ -35,10 +35,20 @@ func (a *App) View() {
 		}
 	})
 
-	// Keep downloader concurrency synced and persist user preference changes.
+	// Release preview video decoder automatically whenever the preview modal closes (including Esc / outside click).
+	ui.Watch(func() bool { return a.PreviewOpen.Get() }, func(open, _ bool) {
+		if !open {
+			a.closePreviewPlayer()
+		}
+	})
+
+	// Sync downloader concurrency & GIF engine and persist user settings.
 	ui.Watch(func() string { return a.Concurrency.Get() }, func(v, _ string) {
 		a.ApplyConcurrency(v)
 		a.SaveConfig()
+	})
+	ui.Watch(func() string { return a.GIFEngineLabel.Get() }, func(v, _ string) {
+		a.ApplyGIFEngine(v)
 	})
 	ui.Watch(func() string { return a.DefaultQuality.Get() }, func(_, _ string) { a.SaveConfig() })
 	ui.Watch(func() string { return a.DefaultGIFMode.Get() }, func(_, _ string) { a.SaveConfig() })
@@ -46,10 +56,17 @@ func (a *App) View() {
 	ui.Watch(func() bool { return a.IncludeQuote.Get() }, func(_, _ bool) { a.SaveConfig() })
 	ui.Watch(func() bool { return a.ClipboardWatch.Get() }, func(_, _ bool) { a.SaveConfig() })
 
-	// Global keyboard shortcuts (desktop).
+	// Global keyboard shortcut: Ctrl/Cmd + Enter runs the active tab's primary fetch action.
 	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
-		if !a.Parsing.Peek() {
-			a.ParseInput()
+		switch a.ActiveTab.Peek() {
+		case TabAccount:
+			if !a.AccountLoading.Peek() {
+				a.FetchAccount()
+			}
+		default:
+			if !a.Parsing.Peek() {
+				a.ParseInput()
+			}
 		}
 	})
 
@@ -64,73 +81,182 @@ func (a *App) View() {
 	).Children(func() {
 		ui.Show(isCompact, func() {
 			a.compactHeaderBar()
-			a.inputCard(true)
-			a.compactWorkspace()
+			a.compactBody()
 		}, func() {
-			a.desktopHeaderBar()
-			a.inputCard(false)
-			a.desktopWorkspace()
+			a.customTitleBar()
+			a.desktopBody()
 			a.footerBar()
 		})
 
 		a.settingsDialog()
+		a.previewDialog()
 	})
 }
 
-func (a *App) desktopHeaderBar() {
-	ui.Row().Style(styleHeader).Children(func() {
-		ui.Column().Style(s.Gap(2), s.Shrink(0)).Children(func() {
-			ui.Text("X / 推特视频 & GIF 下载器").Style(styleAppTitle)
-			ui.Text("自动适配系统代理 · 多清晰度原画 MP4 · 真 GIF 转码").Style(styleSubtitle)
+// customTitleBar renders our frameless Windows/Desktop titlebar with brand identity,
+// animated navigation pills, draggable spacer, status actions, and custom caption buttons.
+func (a *App) customTitleBar() {
+	activeQueueCount := ui.NewMemo(func() int {
+		_ = a.QueueRevision.Get()
+		n := 0
+		for _, r := range a.QueueRows.Get() {
+			if r.Status.Get().IsActive() {
+				n++
+			}
+		}
+		return n
+	})
+	totalQueueCount := ui.NewMemo(func() int {
+		_ = a.QueueRevision.Get()
+		return len(a.QueueRows.Get())
+	})
+
+	ui.Row().Style(styleTitleBar).Children(func() {
+		// Brand identity (draggable).
+		ui.Row().DragWindow().OnWindowDoubleClick(a.ToggleMaximizeWindow).
+			Style(s.Align(s.Center), s.Gap(8), s.Shrink(0)).Children(func() {
+			ui.Box().Style(styleBrandBadge).Children(func() {
+				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorWhite))
+			})
+			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+			ui.Text("v2.0").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 		})
 
-		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-			// Proxy status button (click opens Settings).
-			ui.Button(func() string {
-				return a.ProxyStatusText.Get()
-			}).OnClick(a.OpenSettings).Tooltip("点击配置 Windows 系统代理或自定义 HTTP/SOCKS5 代理")
+		// Primary view navigation pills.
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.PaddingLeft(8), s.Shrink(0)).Children(func() {
+			a.navPill(TabLinks, iconLink, "链接解析", nil)
+			a.navPill(TabAccount, iconUser, "账号抓取", nil)
+			a.navPill(TabQueue, iconDownload, "下载队列", func() string {
+				if active := activeQueueCount.Get(); active > 0 {
+					return fmt.Sprintf("%d", active)
+				}
+				if total := totalQueueCount.Get(); total > 0 {
+					return fmt.Sprintf("%d", total)
+				}
+				return ""
+			})
+		})
 
-			// ffmpeg availability badge.
-			ui.Show(a.FFmpegAvailable, func() {
-				ui.Text("ffmpeg").
-					Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg)).
-					Tooltip(func() string { return "已检测到 ffmpeg：" + a.FFmpegPath.Get() })
-			}, func() {
-				ui.Text("无 ffmpeg").
-					Style(stylePill, s.Background(colorWarnBg), s.TextColor(colorWarnFg)).
-					Tooltip("安装 ffmpeg 后可将推特 GIF 转为真 .gif 文件：" + gifconv.InstallHint())
+		// Flexible draggable spacer so the user can grab the title bar to move or double-click to maximize.
+		ui.Box().DragWindow().OnWindowDoubleClick(a.ToggleMaximizeWindow).
+			Style(s.Grow(1), s.Height(s.Fill))
+
+		// Utility controls (proxy, GIF engine, save dir, theme, settings).
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+			ui.ButtonBase().Style(styleIconBtn).OnClick(a.OpenSettings).
+				Tooltip("点击配置 Windows 系统代理或自定义 HTTP/SOCKS5 代理").
+				Children(func() {
+					ui.Icon(iconGlobe).Style(s.Width(13), s.Height(13))
+					ui.Text(a.ProxyStatusText).Style(s.FontSize(11), s.FontWeight(s.Medium))
+				})
+
+			ui.Box().Style(
+				stylePill,
+				s.Dynamic(func() s.Attr {
+					if a.GIFReady.Get() {
+						return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
+					}
+					return s.Of(s.Background(colorWarnBg), s.TextColor(colorWarnFg))
+				}),
+			).Tooltip(func() string {
+				if a.GIFReady.Get() {
+					return "GIF 转码就绪（" + a.GIFEngineStatus.Get() + "），无需安装外部 ffmpeg"
+				}
+				return "GIF 转码引擎不可用，可在设置中切换或保存原画 MP4"
+			}).Children(func() {
+				ui.Text(func() string { return "GIF: " + a.GIFEngineStatus.Get() })
 			})
 
-			ui.Button("设置").OnClick(a.OpenSettings)
+			ui.ButtonBase().Style(styleIconBtn).OnClick(a.OpenOutputDir).
+				Tooltip(func() string { return "打开保存目录：" + a.OutputDir.Get() }).
+				Children(func() {
+					ui.Icon(iconFolder).Style(s.Width(13), s.Height(13))
+					ui.Text(func() string { return shortenPath(a.OutputDir.Get(), 14) }).Style(s.FontSize(11))
+				})
 
-			// Theme switcher button.
-			ui.Button(func() string {
-				switch a.DarkMode.Get() {
-				case 1:
-					return "浅色"
-				case 2:
-					return "深色"
-				default:
-					return "自动"
-				}
-			}).OnClick(a.CycleTheme)
+			ui.ButtonBase().Style(styleIconBtn).Label("切换主题").OnClick(a.CycleTheme).
+				Tooltip("切换深色 / 浅色 / 跟随系统主题").
+				Children(func() {
+					ui.Show(func() bool { return a.DarkMode.Get() == 1 }, func() {
+						ui.Icon(iconSun).Style(s.Width(14), s.Height(14))
+					}, func() {
+						ui.Icon(iconMoon).Style(s.Width(14), s.Height(14))
+					})
+				})
 
-			// Output folder display & picker buttons.
-			ui.Row().Style(
-				s.Align(s.Center),
-				s.Gap(5),
-				s.Padding(3, 7),
-				s.Radius(8),
-				s.Background(colorCard2),
-				s.BorderWidth(1),
-				s.BorderColor(colorBorder),
-			).Children(func() {
-				ui.Text(func() string {
-					return shortenPath(a.OutputDir.Get(), 18)
-				}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text)).
-					Tooltip(a.OutputDir)
-				ui.Button("更改").OnClick(a.ChooseOutputDir)
-				ui.Button("打开").OnClick(a.OpenOutputDir)
+			ui.ButtonBase().Style(styleIconBtn).Label("设置").OnClick(a.OpenSettings).
+				Tooltip("应用设置（网络代理 / GIF 引擎 / 剪贴板嗅探）").
+				Children(func() {
+					ui.Icon(iconSettings).Style(s.Width(14), s.Height(14))
+					ui.Text("设置").Style(s.FontSize(11), s.FontWeight(s.Medium))
+				})
+		})
+
+		// Custom frameless window caption controls (Minimize / Maximize-Restore / Close).
+		if a.platform.CustomChrome {
+			ui.Box().Style(s.Width(1), s.Height(18), s.Background(colorBorder), s.Margin(0, 2))
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Shrink(0)).Children(func() {
+				ui.ButtonBase().Style(styleWinBtn).Label("最小化").Tooltip("最小化").
+					OnClick(a.MinimizeWindow).Children(func() {
+					ui.Icon(iconMin).Style(s.Width(12), s.Height(12))
+				})
+				ui.ButtonBase().Style(styleWinBtn).Label("最大化").Tooltip("最大化 / 还原").
+					OnClick(a.ToggleMaximizeWindow).Children(func() {
+					ui.Show(a.IsMaximized, func() {
+						ui.Icon(iconRestore).Style(s.Width(12), s.Height(12))
+					}, func() {
+						ui.Icon(iconMax).Style(s.Width(12), s.Height(12))
+					})
+				})
+				ui.ButtonBase().Style(styleWinCloseBtn).Label("关闭窗口").Tooltip("关闭").
+					OnClick(a.CloseWindow).Children(func() {
+					ui.Icon(iconClose).Style(s.Width(12), s.Height(12))
+				})
+			})
+		}
+	})
+}
+
+func (a *App) navPill(tab int, ic *ui.SVG, label string, badgeFn func() string) {
+	ui.ButtonBase().
+		Label(label).
+		Style(
+			styleNavPill,
+			s.When(func() bool { return a.ActiveTab.Get() == tab }, styleNavPillActive),
+		).
+		OnClick(func() { a.ActiveTab.Set(tab) }).
+		Children(func() {
+			ui.Icon(ic).Style(s.Width(14), s.Height(14))
+			ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+			if badgeFn != nil {
+				ui.Show(func() bool { return badgeFn() != "" }, func() {
+					ui.Text(badgeFn).Style(stylePill, s.Background(colorBrandBg), s.TextColor(colorWhite))
+				})
+			}
+		})
+}
+
+func (a *App) desktopBody() {
+	ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
+		ui.Show(func() bool { return a.ActiveTab.Get() == TabLinks }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				a.inputCard(false)
+				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, 16, 12, 16), s.Overflow(s.Clip)).Children(func() {
+					ui.SplitPercent(a.SplitRatio, func() { a.parsedPane(false) }, a.queuePane).
+						Gap(12).
+						Limits(ui.SplitLimits{FirstMin: 400, SecondMin: 300}).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+				})
+			})
+		})
+
+		ui.Show(func() bool { return a.ActiveTab.Get() == TabAccount }, func() {
+			a.accountWorkspace(false)
+		})
+
+		ui.Show(func() bool { return a.ActiveTab.Get() == TabQueue }, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12, 16, 12, 16), s.Overflow(s.Clip)).Children(func() {
+				a.queuePane()
 			})
 		})
 	})
@@ -138,38 +264,43 @@ func (a *App) desktopHeaderBar() {
 
 func (a *App) compactHeaderBar() {
 	ui.Row().Style(styleCompactHeader).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(1)).Children(func() {
-			ui.Text("X 视频/GIF 下载器").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+		ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Shrink(1)).Children(func() {
+			ui.Box().Style(styleBrandBadge).Children(func() {
+				ui.Icon(iconBrand).Style(s.Width(14), s.Height(14), s.TextColor(colorWhite))
+			})
+			ui.Text("XFlow").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-			ui.Button("设置").OnClick(a.OpenSettings)
-			ui.Button(func() string {
-				switch a.DarkMode.Get() {
-				case 1:
-					return "浅色"
-				case 2:
-					return "深色"
-				default:
-					return "主题"
-				}
-			}).OnClick(a.CycleTheme)
+			ui.ButtonBase().Style(styleIconBtn).Label("设置").OnClick(a.OpenSettings).Children(func() {
+				ui.Icon(iconSettings).Style(s.Width(14), s.Height(14))
+				ui.Text("设置").Style(s.FontSize(11))
+			})
+			ui.ButtonBase().Style(styleIconBtn).Label("切换主题").OnClick(a.CycleTheme).Children(func() {
+				ui.Show(func() bool { return a.DarkMode.Get() == 1 }, func() {
+					ui.Icon(iconSun).Style(s.Width(14), s.Height(14))
+				}, func() {
+					ui.Icon(iconMoon).Style(s.Width(14), s.Height(14))
+				})
+			})
 		})
 	})
 }
 
-func (a *App) desktopWorkspace() {
-	ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, 18, 12, 18), s.Overflow(s.Clip)).Children(func() {
-		ui.SplitPercent(a.SplitRatio, func() { a.parsedPane(false) }, a.queuePane).
-			Gap(12).
-			Limits(ui.SplitLimits{FirstMin: 380, SecondMin: 280}).
-			Style(s.Width(s.Fill), s.Height(s.Fill))
-	})
-}
-
-func (a *App) compactWorkspace() {
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, 12, 10, 12), s.Gap(8), s.Overflow(s.Clip)).Children(func() {
-		ui.Tabs(a.MobileTab, "已解析媒体", "下载队列").Style(s.Width(s.Fill))
-		ui.TabPanels(a.MobileTab, func() { a.parsedPane(true) }, a.queuePane).Style(s.Width(s.Fill), s.Grow(1))
+func (a *App) compactBody() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(8, 10, 10, 10), s.Gap(8), s.Overflow(s.Clip)).Children(func() {
+		ui.Tabs(a.ActiveTab, "链接解析", "账号抓取", "下载队列").Style(s.Width(s.Fill))
+		ui.TabPanels(a.ActiveTab,
+			func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
+					a.inputCard(true)
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
+						a.parsedPane(true)
+					})
+				})
+			},
+			func() { a.accountWorkspace(true) },
+			func() { a.queuePane() },
+		).Style(s.Width(s.Fill), s.Grow(1))
 	})
 }
 
@@ -177,7 +308,7 @@ func (a *App) inputCard(compact bool) {
 	secStyle := styleInputSection
 	maxLines := 3
 	if compact {
-		secStyle = styleCompactInputSection
+		secStyle = s.Of(s.Width(s.Fill))
 		maxLines = 2
 	}
 
@@ -200,21 +331,33 @@ func (a *App) inputCard(compact bool) {
 				s.Wrap(true),
 				s.Gap(8),
 			).Children(func() {
-				// Primary actions on the left.
 				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-					ui.PrimaryButton(func() string {
-						if a.Parsing.Get() {
-							return "解析中…"
-						}
-						return "解析链接"
-					}).Disabled(func() bool {
-						return a.Parsing.Get() || strings.TrimSpace(a.InputText.Get()) == ""
-					}).OnClick(a.ParseInput)
+					ui.ButtonBase().
+						Label("解析链接").
+						Style(styleActionPrimary).
+						Disabled(func() bool {
+							return a.Parsing.Get() || strings.TrimSpace(a.InputText.Get()) == ""
+						}).
+						OnClick(a.ParseInput).
+						Children(func() {
+							ui.Icon(iconSparkles).Style(s.Width(14), s.Height(14))
+							ui.Text(func() string {
+								if a.Parsing.Get() {
+									return "解析中…"
+								}
+								return "解析链接"
+							})
+						})
 
-					ui.Button("剪贴板粘贴").OnClick(a.PasteFromClipboard)
-					ui.Button("清空").Disabled(func() bool {
-						return a.InputText.Get() == ""
-					}).OnClick(a.ClearInput)
+					ui.ButtonBase().Label("剪贴板粘贴").Style(styleActionGhost).OnClick(a.PasteFromClipboard).Children(func() {
+						ui.Icon(iconCopy).Style(s.Width(13), s.Height(13))
+						ui.Text("剪贴板粘贴")
+					})
+
+					ui.ButtonBase().Label("清空").Style(styleActionGhost).
+						Disabled(func() bool { return a.InputText.Get() == "" }).
+						OnClick(a.ClearInput).
+						Children(func() { ui.Text("清空") })
 
 					ui.Show(a.Parsing, func() {
 						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -224,7 +367,6 @@ func (a *App) inputCard(compact bool) {
 					})
 				})
 
-				// Global defaults & extraction switches.
 				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 						ui.Text("清晰度").Style(styleCompactLabel)
@@ -264,19 +406,22 @@ func (a *App) settingsDialog() {
 	ui.Dialog(a.SettingsOpen, func(panel ui.Element) {
 		panel.Style(styleDialogPanel)
 
-		// Title bar.
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text("应用设置（Windows / 网络 / 转码）").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Button("完成").OnClick(func() { a.SettingsOpen.Set(false) })
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Icon(iconSettings).Style(s.Width(16), s.Height(16), s.TextColor(colorBrandFg))
+				ui.Text("应用设置").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+			})
+			ui.ButtonBase().Label("完成").Style(styleActionGhost).OnClick(func() { a.SettingsOpen.Set(false) }).
+				Children(func() { ui.Text("完成") })
 		})
 
-		// Section 1: Proxy settings.
+		// Section 1: Network Proxy.
 		ui.Column().Style(styleDialogSection).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Text("网络代理").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 				ui.Text(func() string {
 					return "当前：" + a.ProxyStatusText.Get()
-				}).Style(stylePill, s.Background(colorVideoBg), s.TextColor(colorVideoFg))
+				}).Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 			})
 			ui.Text("默认自动读取 Windows 系统代理（Clash / v2rayN / PAC）；也可手动指定 HTTP 或 SOCKS5 代理。").
 				Style(styleMetaText)
@@ -287,7 +432,8 @@ func (a *App) settingsDialog() {
 					netutil.ProxyCustom.DisplayLabel(),
 					netutil.ProxyDirect.DisplayLabel(),
 				}).Label("代理模式")
-				ui.PrimaryButton("应用代理").OnClick(a.ApplyProxySettings)
+				ui.ButtonBase().Label("应用代理").Style(styleActionPrimary).OnClick(a.ApplyProxySettings).
+					Children(func() { ui.Text("应用代理") })
 			})
 
 			ui.Show(func() bool {
@@ -304,27 +450,44 @@ func (a *App) settingsDialog() {
 			})
 		})
 
-		// Section 2: ffmpeg configuration.
+		// Section 2: Zero-FFmpeg Native GIF Transcoder Engine.
 		ui.Column().Style(styleDialogSection).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text("GIF 转码（ffmpeg）").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				ui.Show(a.FFmpegAvailable, func() {
-					ui.Text("已就绪").Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg))
-				}, func() {
-					ui.Text("未找到").Style(stylePill, s.Background(colorWarnBg), s.TextColor(colorWarnFg))
+				ui.Text("GIF 转码引擎（免 ffmpeg）").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+				ui.Box().Style(
+					stylePill,
+					s.Dynamic(func() s.Attr {
+						if a.GIFReady.Get() {
+							return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
+						}
+						return s.Of(s.Background(colorWarnBg), s.TextColor(colorWarnFg))
+					}),
+				).Children(func() {
+					ui.Text(a.GIFEngineStatus)
 				})
 			})
-			ui.Text("留空自动搜索程序同级目录、PATH、WinGet / Scoop / Chocolatey；或手动指定 ffmpeg.exe。").
+			ui.Text("Windows 默认使用系统原生 Media Foundation 解码 + 纯 Go 256 色自适应调色板编码，完全无需安装 ffmpeg。").
 				Style(styleMetaText)
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.TextInput(a.FFmpegInputPath).
-					Placeholder("留空自动检测，或输入 ffmpeg.exe 完整路径").
-					OnSubmit(a.RefreshFFmpeg).
-					Style(s.Grow(1))
-				if a.platform.PickFFmpegFile != nil {
-					ui.Button("浏览…").OnClick(a.PickFFmpegFile)
-				}
-				ui.Button("检测").OnClick(a.RefreshFFmpeg)
+
+			ui.Select(a.GIFEngineLabel, []string{
+				GIFEngineAutoLabel,
+				GIFEngineNativeLabel,
+				GIFEngineFFmpegLabel,
+			}).Label("GIF 转码引擎")
+
+			ui.Show(func() bool {
+				return gifEngineFromLabel(a.GIFEngineLabel.Get()) == gifconv.EngineFFmpeg
+			}, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.TextInput(a.FFmpegInputPath).
+						Placeholder("留空自动检测，或输入可选 ffmpeg.exe 路径").
+						OnSubmit(a.RefreshFFmpeg).
+						Style(s.Grow(1))
+					if a.platform.PickFFmpegFile != nil {
+						ui.Button("浏览…").OnClick(a.PickFFmpegFile)
+					}
+					ui.Button("检测").OnClick(a.RefreshFFmpeg)
+				})
 			})
 		})
 
@@ -366,7 +529,6 @@ func (a *App) parsedPane(compact bool) {
 	})
 
 	ui.Column().Style(stylePaneCard).Children(func() {
-		// Pane header.
 		ui.Row().Style(stylePaneHeader).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Text("已解析媒体").Style(stylePaneTitle)
@@ -377,25 +539,26 @@ func (a *App) parsedPane(compact bool) {
 
 			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 				ui.Segmented(a.MediaFilter, "全部", "视频", "GIF", "图片")
-				ui.PrimaryButton("全部下载").Disabled(func() bool {
-					return visibleMediaCount.Get() == 0
-				}).OnClick(a.EnqueueAllVisible)
-				ui.Button("清空列表").Disabled(func() bool {
-					return !hasParsedContent.Get()
-				}).OnClick(a.ClearParsed)
+				ui.ButtonBase().Label("全部下载").Style(styleActionPrimary).
+					Disabled(func() bool { return visibleMediaCount.Get() == 0 }).
+					OnClick(a.EnqueueAllVisible).
+					Children(func() {
+						ui.Icon(iconDownload).Style(s.Width(13), s.Height(13))
+						ui.Text("全部下载")
+					})
+				ui.ButtonBase().Label("清空列表").Style(styleActionGhost).
+					Disabled(func() bool { return !hasParsedContent.Get() }).
+					OnClick(a.ClearParsed).
+					Children(func() { ui.Text("清空列表") })
 			})
 		})
 
-		// Scrollable parsed items list.
 		ui.Show(hasParsedContent, func() {
 			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(10)).Children(func() {
-					// Failure banners, if any.
 					ui.For(a.ParseFailures, func(f ParseFailure) string { return f.ID }, func(f ParseFailure) {
 						a.parseFailureCard(f)
 					})
-
-					// Parsed tweet cards.
 					ui.For(a.Tweets, func(e *ParsedTweetEntry) string { return e.Key }, func(e *ParsedTweetEntry) {
 						a.tweetCard(e, compact)
 					})
@@ -403,10 +566,11 @@ func (a *App) parsedPane(compact bool) {
 			})
 		}, func() {
 			ui.Column().Style(styleEmptyBox).Children(func() {
+				ui.Box().Style(s.Width(44), s.Height(44), s.Radius(12), s.Background(colorBrandSoft), s.TextColor(colorBrandFg), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(iconLink).Style(s.Width(20), s.Height(20))
+				})
 				ui.Text("等待解析推文链接").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				ui.Text("在上方粘贴一条或多条 X / Twitter 链接，点击「解析链接」或按 Ctrl + Enter").
-					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
-				ui.Text("自动适配系统代理 · 提取原画视频、GIF 动图、高清图片与引用推文媒体").
+				ui.Text("粘贴一条或多条 X / Twitter 链接后按 Ctrl + Enter，或切换到顶部「账号抓取」按用户名批量浏览下载").
 					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
 			})
 		})
@@ -459,6 +623,9 @@ func (a *App) tweetCard(entry *ParsedTweetEntry, compact bool) {
 					if tw.Source != "" {
 						ui.Text(tw.Source).Style(stylePill, s.Background(colorMutedBg), s.TextColor(colorMutedFg))
 					}
+					if tw.Likes > 0 {
+						ui.Text("♥ " + twitter.FormatCount(tw.Likes)).Style(styleMetaText)
+					}
 				})
 
 				ui.Button("移除").OnClick(func() { a.RemoveTweet(entry.Key) })
@@ -480,6 +647,45 @@ func (a *App) tweetCard(entry *ParsedTweetEntry, compact bool) {
 func (a *App) mediaItemRow(row *MediaRow, compact bool) {
 	ui.Show(func() bool { return a.MediaRowVisible(row) }, func() {
 		m := row.Item
+
+		renderThumb := func(w, h float32) {
+			ui.Box().Group().OnClick(func() { a.OpenPreview(row) }).
+				Tooltip("点击在线预览").
+				Style(
+					s.Width(w),
+					s.Height(h),
+					s.Shrink(0),
+					s.Radius(8),
+					s.Background(colorSubtle),
+					s.Overflow(s.Clip),
+					s.Position(s.Relative),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+				).Children(func() {
+				ui.Show(func() bool { return row.Thumb.Get() != nil }, func() {
+					ui.Image(row.Thumb).Fit(ui.Cover).Style(s.Width(w), s.Height(h))
+				}, func() {
+					ui.Text(m.Type.DisplayLabel()).Style(styleMetaText)
+				})
+
+				// Animated play / inspect overlay on top of thumbnail.
+				ui.Box().Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+				).Children(func() {
+					ui.Box().Style(stylePlayOverlay).Children(func() {
+						if m.Type == twitter.MediaPhoto {
+							ui.Icon(iconEye).Style(s.Width(14), s.Height(14))
+						} else {
+							ui.Icon(iconPlay).Style(s.Width(13), s.Height(13))
+						}
+					})
+				})
+			})
+		}
 
 		renderBadgesAndMeta := func() {
 			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
@@ -525,33 +731,17 @@ func (a *App) mediaItemRow(row *MediaRow, compact bool) {
 		}
 
 		if compact {
-			// Stacked mobile/Android card layout: zero horizontal crowding at 360-420dp widths.
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.Padding(10),
-				s.Radius(8),
+				s.Radius(10),
 				s.Background(colorCard),
 				s.BorderWidth(1),
 				s.BorderColor(colorBorder),
 				s.Gap(8),
 			).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-					ui.Box().Style(
-						s.Width(76),
-						s.Height(50),
-						s.Shrink(0),
-						s.Radius(6),
-						s.Background(colorSubtle),
-						s.Overflow(s.Clip),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-					).Children(func() {
-						ui.Show(func() bool { return row.Thumb.Get() != nil }, func() {
-							ui.Image(row.Thumb).Fit(ui.Cover).Style(s.Width(76), s.Height(50))
-						}, func() {
-							ui.Text(m.Type.DisplayLabel()).Style(styleMetaText)
-						})
-					})
+					renderThumb(80, 52)
 					ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(4)).Children(func() {
 						renderBadgesAndMeta()
 					})
@@ -561,23 +751,23 @@ func (a *App) mediaItemRow(row *MediaRow, compact bool) {
 					renderPicker()
 				})
 
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.PrimaryButton("下载").Style(s.Grow(1)).OnClick(func() { a.EnqueueMedia(row) })
-					ui.Button("复制直链").OnClick(func() { a.CopyMediaURL(row) })
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.ButtonBase().Label("下载").Style(styleActionPrimary, s.Grow(1)).OnClick(func() { a.EnqueueMedia(row) }).
+						Children(func() {
+							ui.Icon(iconDownload).Style(s.Width(13), s.Height(13))
+							ui.Text("下载")
+						})
+					ui.ButtonBase().Label("预览").Style(styleActionGhost).OnClick(func() { a.OpenPreview(row) }).
+						Children(func() { ui.Text("预览") })
+					ui.ButtonBase().Label("复制直链").Style(styleActionGhost).OnClick(func() { a.CopyMediaURL(row) }).
+						Children(func() { ui.Text("复制") })
 				})
 			})
 			return
 		}
 
-		// Desktop 3-column horizontal media row.
 		ui.Row().Style(styleMediaRow).Children(func() {
-			ui.Box().Style(styleThumbBox).Children(func() {
-				ui.Show(func() bool { return row.Thumb.Get() != nil }, func() {
-					ui.Image(row.Thumb).Fit(ui.Cover).Style(s.Width(96), s.Height(62))
-				}, func() {
-					ui.Text(m.Type.DisplayLabel()).Style(styleMetaText)
-				})
-			})
+			renderThumb(108, 66)
 
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(6)).Children(func() {
 				renderBadgesAndMeta()
@@ -587,8 +777,23 @@ func (a *App) mediaItemRow(row *MediaRow, compact bool) {
 			})
 
 			ui.Column().Style(s.Gap(5), s.Shrink(0), s.Align(s.End)).Children(func() {
-				ui.PrimaryButton("下载").OnClick(func() { a.EnqueueMedia(row) })
-				ui.Button("复制直链").OnClick(func() { a.CopyMediaURL(row) })
+				ui.Row().Style(s.Gap(5)).Children(func() {
+					ui.ButtonBase().Label("预览").Style(styleActionGhost).OnClick(func() { a.OpenPreview(row) }).
+						Children(func() {
+							ui.Icon(iconPlay).Style(s.Width(11), s.Height(11))
+							ui.Text("预览")
+						})
+					ui.ButtonBase().Label("下载").Style(styleActionPrimary).OnClick(func() { a.EnqueueMedia(row) }).
+						Children(func() {
+							ui.Icon(iconDownload).Style(s.Width(13), s.Height(13))
+							ui.Text("下载")
+						})
+				})
+				ui.ButtonBase().Label("复制直链").Style(styleIconBtn).OnClick(func() { a.CopyMediaURL(row) }).
+					Children(func() {
+						ui.Icon(iconCopy).Style(s.Width(12), s.Height(12))
+						ui.Text("复制直链").Style(s.FontSize(11))
+					})
 			})
 		})
 	})
@@ -641,12 +846,14 @@ func (a *App) queuePane() {
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Button("全部取消").Disabled(func() bool {
-					return activeCount.Get() == 0
-				}).OnClick(a.CancelAllJobs)
-				ui.Button("清除已完成").Disabled(func() bool {
-					return !hasFinished.Get()
-				}).OnClick(a.ClearFinishedJobs)
+				ui.ButtonBase().Label("全部取消").Style(styleActionGhost).
+					Disabled(func() bool { return activeCount.Get() == 0 }).
+					OnClick(a.CancelAllJobs).
+					Children(func() { ui.Text("全部取消") })
+				ui.ButtonBase().Label("清除已完成").Style(styleActionGhost).
+					Disabled(func() bool { return !hasFinished.Get() }).
+					OnClick(a.ClearFinishedJobs).
+					Children(func() { ui.Text("清除已完成") })
 			})
 		})
 
@@ -660,8 +867,11 @@ func (a *App) queuePane() {
 			})
 		}, func() {
 			ui.Column().Style(styleEmptyBox).Children(func() {
+				ui.Box().Style(s.Width(44), s.Height(44), s.Radius(12), s.Background(colorSubtle), s.TextColor(s.Palette.TextMuted), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(iconDownload).Style(s.Width(20), s.Height(20))
+				})
 				ui.Text("下载队列为空").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				ui.Text("解析链接后点击「下载」或「全部下载」，此处将实时显示并发进度与速率").
+				ui.Text("解析链接或抓取账号媒体后点击下载，此处将实时显示并发进度与速率").
 					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
 			})
 		})
@@ -712,7 +922,7 @@ func (a *App) queueItemRow(row *QueueRow) {
 				case downloader.StatusConverting:
 					return s.TextColor(colorGIFFg)
 				default:
-					return s.TextColor(s.Palette.Accent)
+					return s.TextColor(colorBrandBg)
 				}
 			}),
 		)
@@ -763,7 +973,7 @@ func (a *App) footerBar() {
 			if a.ClipboardWatch.Get() {
 				sniff = "开启"
 			}
-			return fmt.Sprintf("Ctrl+Enter 解析 · 剪贴板嗅探：%s · 解析链路：FxTwitter → vxTwitter → Syndication", sniff)
+			return fmt.Sprintf("Ctrl+Enter 快速执行 · 免 ffmpeg GIF 引擎：%s · 剪贴板嗅探：%s", a.GIFEngineStatus.Get(), sniff)
 		}).Style(styleMetaText)
 
 		ui.Text(func() string {

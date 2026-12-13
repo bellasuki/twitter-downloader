@@ -32,6 +32,31 @@ func preparePlatformApp() bool {
 		OutputDir:   defaultOut,
 		Platform: app.PlatformHooks{
 			SupportsFolder: true,
+			CustomChrome:   true,
+			MinimizeWindow: func() {
+				if mainWin != nil {
+					mainWin.Minimize()
+				}
+			},
+			ToggleMaximize: func() bool {
+				if mainWin == nil {
+					return false
+				}
+				if mainWin.IsMaximized() {
+					mainWin.Unmaximize()
+					return false
+				}
+				mainWin.Maximize()
+				return true
+			},
+			CloseWindow: func() {
+				if mainWin != nil {
+					mainWin.Close()
+				}
+			},
+			IsMaximized: func() bool {
+				return mainWin != nil && mainWin.IsMaximized()
+			},
 			PickDirectory: func(current string) (string, error) {
 				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 					Parent:            mainWin,
@@ -52,7 +77,7 @@ func preparePlatformApp() bool {
 				}
 				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 					Parent:      mainWin,
-					Title:       "选择 ffmpeg 可执行文件",
+					Title:       "选择可选 ffmpeg 可执行文件",
 					DefaultPath: current,
 					Filters:     filters,
 				})
@@ -103,15 +128,18 @@ func preparePlatformApp() bool {
 	mygo.App.WhenReady(func() {
 		mygo.App.SetMenu(buildMenu(application))
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:           "X / 推特视频 & GIF 下载器",
-			Width:           1120,
-			Height:          760,
-			MinWidth:        640,
-			MinHeight:       540,
-			StateKey:        "main",
-			AutoHideMenuBar: true,
-			BackgroundColor: "light-dark(#F5F7FA, #0F1218)",
-			Content:         ui.View(application.View),
+			Title:             "XFlow · 推特视频 & GIF 下载器",
+			Width:             1180,
+			Height:            780,
+			MinWidth:          720,
+			MinHeight:         560,
+			StateKey:          "main",
+			TitleBarStyle:     mygo.TitleBarHidden,
+			HideWindowButtons: true,
+			CornerRadius:      12,
+			AutoHideMenuBar:   true,
+			BackgroundColor:   "light-dark(#F2F5FA, #090C12)",
+			Content:           ui.View(application.View),
 		})
 
 		stopClipWatch = mygo.Clipboard.OnChanged(func() {
@@ -119,7 +147,6 @@ func preparePlatformApp() bool {
 			application.HandleClipboardChange(text)
 		})
 
-		// If started with a tweet link on the command line, parse it right away.
 		if len(os.Args) > 1 {
 			application.IngestExternalURLs(strings.Join(os.Args[1:], "\n"))
 		}
