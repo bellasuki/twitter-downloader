@@ -4,7 +4,7 @@ import (
 	s "github.com/egoist/mygo/style"
 )
 
-// Semantic adaptive colors that follow light and dark desktop appearances cleanly.
+// Semantic adaptive colors that follow light and dark desktop/mobile appearances cleanly.
 var (
 	colorCanvas = s.LightDark(s.Hex("#F5F7FA"), s.Hex("#0F1218"))
 	colorCard   = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#171C24"))
@@ -57,6 +57,17 @@ var (
 		s.Gap(12),
 	)
 
+	styleCompactHeader = s.Of(
+		s.Width(s.Fill),
+		s.Padding(10, 12),
+		s.Background(colorCard),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(colorBorder),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(8),
+	)
+
 	styleAppTitle = s.Of(
 		s.FontSize(16),
 		s.FontWeight(s.Bold),
@@ -71,6 +82,11 @@ var (
 	styleInputSection = s.Of(
 		s.Width(s.Fill),
 		s.Padding(12, 18, 10, 18),
+	)
+
+	styleCompactInputSection = s.Of(
+		s.Width(s.Fill),
+		s.Padding(10, 12, 8, 12),
 	)
 
 	styleCard = s.Of(
@@ -101,6 +117,7 @@ var (
 		s.BorderColor(colorBorder),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
+		s.Wrap(true),
 		s.Gap(8),
 	)
 
@@ -161,6 +178,27 @@ var (
 		s.BorderColor(colorErrFg),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
+		s.Gap(8),
+	)
+
+	styleDialogPanel = s.Of(
+		s.Width(520),
+		s.MaxWidth(s.Percent(92)),
+		s.Padding(18, 20),
+		s.Radius(12),
+		s.Background(colorCard),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
+		s.Gap(14),
+	)
+
+	styleDialogSection = s.Of(
+		s.Width(s.Fill),
+		s.Padding(12),
+		s.Radius(8),
+		s.Background(colorCard2),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
 		s.Gap(8),
 	)
 

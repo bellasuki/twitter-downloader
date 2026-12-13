@@ -10,10 +10,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // ErrFFmpegNotFound is returned when ffmpeg cannot be located on the system.
-var ErrFFmpegNotFound = errors.New("未找到 ffmpeg，请先安装 ffmpeg 或选择保存原始 MP4")
+var ErrFFmpegNotFound = errors.New("未找到 ffmpeg，请先安装 ffmpeg、在设置中指定 ffmpeg.exe 路径，或选择保存原始 MP4")
 
 // Preset configures frame rate and maximum output width for MP4 -> GIF transcoding.
 type Preset string
@@ -61,6 +62,7 @@ func (p Preset) params() (fps int, maxWidth int) {
 
 // Converter converts Twitter's looping H.264 MP4 clips into palette-optimized animated .gif files.
 type Converter struct {
+	mu         sync.RWMutex
 	FFmpegPath string
 }
 
@@ -69,6 +71,20 @@ func NewConverter() *Converter {
 	return &Converter{
 		FFmpegPath: FindFFmpeg(""),
 	}
+}
+
+// SetCustomPath updates the preferred ffmpeg executable path (or clears it to re-run auto-detection)
+// and returns the newly resolved binary path.
+func (c *Converter) SetCustomPath(customPath string) string {
+	resolved := FindFFmpeg(customPath)
+	c.mu.Lock()
+	if strings.TrimSpace(customPath) != "" {
+		c.FFmpegPath = strings.TrimSpace(customPath)
+	} else {
+		c.FFmpegPath = resolved
+	}
+	c.mu.Unlock()
+	return resolved
 }
 
 // Available reports whether a usable ffmpeg binary is configured or found on the system.
@@ -82,13 +98,19 @@ func (c *Converter) Path() string {
 }
 
 func (c *Converter) resolvePath() string {
-	if c != nil && strings.TrimSpace(c.FFmpegPath) != "" {
-		return FindFFmpeg(c.FFmpegPath)
+	if c != nil {
+		c.mu.RLock()
+		configured := strings.TrimSpace(c.FFmpegPath)
+		c.mu.RUnlock()
+		if configured != "" {
+			return FindFFmpeg(configured)
+		}
 	}
 	return FindFFmpeg("")
 }
 
-// FindFFmpeg locates ffmpeg via customPath, PATH, or standard installation directories.
+// FindFFmpeg locates ffmpeg via customPath, beside the running executable (Windows portable mode),
+// PATH, or common Windows/macOS/Linux package manager install locations.
 func FindFFmpeg(customPath string) string {
 	if p := strings.TrimSpace(customPath); p != "" {
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
@@ -99,22 +121,52 @@ func FindFFmpeg(customPath string) string {
 		}
 		return ""
 	}
+
+	// Check beside the running executable first (ideal for Windows portable zip bundling).
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		exeDir := filepath.Dir(exe)
+		name := "ffmpeg"
+		if runtime.GOOS == "windows" {
+			name = "ffmpeg.exe"
+		}
+		for _, rel := range []string{name, filepath.Join("bin", name)} {
+			cand := filepath.Join(exeDir, rel)
+			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+				return cand
+			}
+		}
+	}
+
 	if found, err := exec.LookPath("ffmpeg"); err == nil {
 		return found
 	}
 
 	var candidates []string
 	switch runtime.GOOS {
+	case "windows":
+		localAppData := os.Getenv("LOCALAPPDATA")
+		userProfile := os.Getenv("USERPROFILE")
+		if localAppData != "" {
+			candidates = append(candidates, filepath.Join(localAppData, "Microsoft", "WinGet", "Links", "ffmpeg.exe"))
+			// Also scan WinGet Gyan.FFmpeg package directory if shim wasn't added to PATH yet.
+			wingetGlob := filepath.Join(localAppData, "Microsoft", "WinGet", "Packages", "*FFmpeg*", "*", "bin", "ffmpeg.exe")
+			if matches, _ := filepath.Glob(wingetGlob); len(matches) > 0 {
+				candidates = append(candidates, matches...)
+			}
+		}
+		if userProfile != "" {
+			candidates = append(candidates, filepath.Join(userProfile, "scoop", "shims", "ffmpeg.exe"))
+		}
+		candidates = append(candidates,
+			`C:\ProgramData\chocolatey\bin\ffmpeg.exe`,
+			`C:\ffmpeg\bin\ffmpeg.exe`,
+			`C:\Program Files\ffmpeg\bin\ffmpeg.exe`,
+		)
 	case "darwin":
 		candidates = []string{
 			"/opt/homebrew/bin/ffmpeg",
 			"/usr/local/bin/ffmpeg",
 			"/opt/local/bin/ffmpeg",
-		}
-	case "windows":
-		candidates = []string{
-			`C:\ffmpeg\bin\ffmpeg.exe`,
-			`C:\Program Files\ffmpeg\bin\ffmpeg.exe`,
 		}
 	default:
 		candidates = []string{
@@ -169,6 +221,7 @@ func (c *Converter) Convert(ctx context.Context, inputMP4, outputGIF string, pre
 
 	args := BuildArgs(inputMP4, tmpOut, preset)
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	configureCmd(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -192,10 +245,10 @@ func (c *Converter) Convert(ctx context.Context, inputMP4, outputGIF string, pre
 // InstallHint returns a platform-appropriate hint for installing ffmpeg.
 func InstallHint() string {
 	switch runtime.GOOS {
-	case "darwin":
-		return "brew install ffmpeg"
 	case "windows":
 		return "winget install Gyan.FFmpeg"
+	case "darwin":
+		return "brew install ffmpeg"
 	default:
 		return "sudo apt install ffmpeg"
 	}

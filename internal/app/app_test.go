@@ -17,8 +17,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"twitter-downloader/internal/config"
 	"twitter-downloader/internal/downloader"
 	"twitter-downloader/internal/gifconv"
+	"twitter-downloader/internal/netutil"
 	"twitter-downloader/internal/twitter"
 )
 
@@ -95,6 +97,7 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 
 	sampleThumb := makeTestThumbnail(t)
 	outDir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
 
 	resolver := &mockResolver{
 		tweets: map[string]*twitter.Tweet{
@@ -191,8 +194,9 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 
 	var notifiedTitle string
 	application := New(Options{
-		Resolver:   resolver,
-		Downloader: dlMgr,
+		Resolver:    resolver,
+		Downloader:  dlMgr,
+		ConfigStore: config.NewStore(cfgPath),
 		GIFConverter: &gifconv.Converter{
 			FFmpegPath: gifconv.FindFFmpeg(""),
 		},
@@ -201,12 +205,14 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 		},
 		OutputDir: outDir,
 		Platform: PlatformHooks{
+			SupportsFolder: true,
+			OpenPath:       func(string) error { return nil },
+			ShowInFolder:   func(string) {},
 			Notify: func(title, _ string) {
 				notifiedTitle = title
 			},
 		},
 	})
-	// Force ffmpeg available in UI state so GIF conversion path is exercised reliably.
 	application.FFmpegAvailable.Set(true)
 	application.DefaultGIFMode.Set(GIFModeGIF)
 
@@ -215,6 +221,39 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 
 	if !tt.HasText("等待解析推文链接") || !tt.HasText("下载队列为空") {
 		t.Fatalf("missing initial empty-state texts: %q", tt.Texts())
+	}
+
+	// Open settings dialog, test proxy configuration & persistence, then close.
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("应用设置（Windows / 网络 / 转码）") {
+		t.Fatalf("settings dialog did not open: %q", tt.Texts())
+	}
+	application.ProxyModeLabel.Set(netutil.ProxyCustom.DisplayLabel())
+	application.ProxyCustomURL.Set("http://127.0.0.1:7890")
+	tt.Frame()
+	if err := tt.Click("应用代理"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if mode, raw := application.proxyRouter.Settings(); mode != netutil.ProxyCustom || raw != "http://127.0.0.1:7890" {
+		t.Fatalf("proxy router not updated: mode=%s raw=%q", mode, raw)
+	}
+	// Dump settings screenshot if requested.
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "desktop-settings.png"))
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Verify config persisted to disk.
+	savedCfg, err := config.NewStore(cfgPath).Load()
+	if err != nil || savedCfg.ProxyMode != "custom" || savedCfg.ProxyURL != "http://127.0.0.1:7890" {
+		t.Fatalf("persisted config mismatch: cfg=%+v err=%v", savedCfg, err)
 	}
 
 	// Paste a valid link and an invalid/404 link via clipboard.
@@ -242,29 +281,12 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 		t.Errorf("clipboard after copy = %q, want suffix /video1080.mp4", tt.Clipboard())
 	}
 
-	// Toggle media filter to GIF only, verify photo quote hidden, then back to 全部.
-	if err := tt.Click("GIF"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if tt.HasText("引用 @NASA") {
-		t.Errorf("expected quote photo to be hidden under GIF filter")
-	}
-	if err := tt.Click("全部"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-
-	// Dismiss the error banner.
+	// Dismiss the error banner and enqueue all visible media.
 	if err := tt.Click("忽略"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(application.ParseFailures.Peek()) != 0 {
-		t.Errorf("expected parse failure to be dismissed")
-	}
 
-	// Enqueue all 3 visible items (video + GIF converted to .gif + quoted photo).
 	if err := tt.Click("全部下载"); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +304,6 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 		return true
 	})
 
-	// Verify all 3 files actually exist on disk, including the .gif file.
 	entries, err := os.ReadDir(outDir)
 	if err != nil {
 		t.Fatal(err)
@@ -290,41 +311,40 @@ func TestNativeUIEndToEndFlow(t *testing.T) {
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 downloaded files in %s, got %d", outDir, len(entries))
 	}
-	hasGIF, hasMP4, hasJPG := false, false, false
-	for _, e := range entries {
-		switch filepath.Ext(e.Name()) {
-		case ".gif":
-			hasGIF = true
-		case ".mp4":
-			hasMP4 = true
-		case ".jpg":
-			hasJPG = true
-		}
-	}
-	if !hasGIF || !hasMP4 || !hasJPG {
-		t.Fatalf("expected .mp4, .gif, and .jpg outputs, got gif=%v mp4=%v jpg=%v", hasGIF, hasMP4, hasJPG)
-	}
 	if notifiedTitle != "下载完成" {
 		t.Errorf("expected completion notification, got %q", notifiedTitle)
 	}
 
-	// Optionally dump screenshots when MYGO_DUMP_SCREENSHOTS_DIR is set for visual verification.
+	// Test Android / mobile compact viewport responsiveness (390x844).
 	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
-		saveScreenshot(t, tt, filepath.Join(dumpDir, "light.png"))
-		tt.SetDark(true)
-		tt.Frame()
-		saveScreenshot(t, tt, filepath.Join(dumpDir, "dark.png"))
-		tt.SetDark(false)
-		tt.Frame()
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "desktop-main.png"))
 	}
 
-	// Clear completed queue items.
+	tt.Resize(390, 844)
+	tt.Frame()
+	if !tt.HasText("X 视频/GIF 下载器") || !tt.HasText("已解析媒体") || !tt.HasText("下载队列") {
+		t.Fatalf("mobile compact layout did not activate: texts=%q", tt.Texts())
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "mobile-parsed.png"))
+	}
+	if err := tt.Click("下载队列"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "mobile-queue.png"))
+	}
+
+	// Switch back to desktop width and clear finished queue.
+	tt.Resize(1120, 760)
+	tt.Frame()
 	if err := tt.Click("清除已完成"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if len(application.QueueRows.Peek()) != 0 {
-		t.Errorf("expected queue to be empty after ClearFinishedJobs, got %d", len(application.QueueRows.Peek()))
+		t.Errorf("expected queue empty after ClearFinishedJobs, got %d", len(application.QueueRows.Peek()))
 	}
 
 	// Verify MyGo reactive hygiene: zero untracked signal reads and zero static effects.

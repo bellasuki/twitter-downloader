@@ -15,8 +15,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"twitter-downloader/internal/config"
 	"twitter-downloader/internal/downloader"
 	"twitter-downloader/internal/gifconv"
+	"twitter-downloader/internal/netutil"
 	"twitter-downloader/internal/twitter"
 )
 
@@ -28,13 +30,15 @@ type TweetResolver interface {
 // ThumbnailLoader fetches and decodes a media thumbnail off the main thread.
 type ThumbnailLoader func(ctx context.Context, rawURL string) (ui.ImageSource, error)
 
-// PlatformHooks holds OS-level desktop actions (file picker, open folder, notifications)
-// that can be stubbed cleanly in headless unit tests.
+// PlatformHooks holds OS-level actions (file pickers, open folder, share, notifications)
+// implemented separately for desktop (Windows/macOS/Linux) and mobile (Android/iOS).
 type PlatformHooks struct {
-	PickDirectory func(current string) (string, error)
-	OpenPath      func(path string) error
-	ShowInFolder  func(path string)
-	Notify        func(title, body string)
+	PickDirectory  func(current string) (string, error)
+	PickFFmpegFile func(current string) (string, error)
+	OpenPath       func(path string) error
+	ShowInFolder   func(path string)
+	Notify         func(title, body string)
+	SupportsFolder bool // false on mobile sandboxes where directory picker isn't applicable
 }
 
 // Options configures a new App instance.
@@ -42,6 +46,8 @@ type Options struct {
 	Resolver      TweetResolver
 	Downloader    *downloader.Manager
 	GIFConverter  *gifconv.Converter
+	ProxyRouter   *netutil.ProxyRouter
+	ConfigStore   *config.Store
 	LoadThumbnail ThumbnailLoader
 	Platform      PlatformHooks
 	OutputDir     string
@@ -130,12 +136,13 @@ type QueueRow struct {
 
 // App owns the application state, services, and reactive signals for the MyGo Native UI.
 type App struct {
-	resolver   TweetResolver
-	dlManager  *downloader.Manager
-	gifConv    *gifconv.Converter
-	loadThumb  ThumbnailLoader
-	platform   PlatformHooks
-	httpClient *http.Client
+	resolver    TweetResolver
+	dlManager   *downloader.Manager
+	gifConv     *gifconv.Converter
+	proxyRouter *netutil.ProxyRouter
+	cfgStore    *config.Store
+	loadThumb   ThumbnailLoader
+	platform    PlatformHooks
 
 	// Input and parsing state.
 	InputText     *ui.Signal[string]
@@ -153,7 +160,17 @@ type App struct {
 	Concurrency    *ui.Signal[string]
 	MediaFilter    *ui.Signal[int]
 	SplitRatio     *ui.Signal[float32]
+	MobileTab      *ui.Signal[int] // 0 = 解析媒体, 1 = 下载队列 (used on compact/Android widths)
 	DarkMode       *ui.Signal[int] // 0 = 跟随系统, 1 = 浅色, 2 = 深色
+
+	// Settings dialog & Windows/Network options.
+	SettingsOpen    *ui.Signal[bool]
+	ProxyModeLabel  *ui.Signal[string]
+	ProxyCustomURL  *ui.Signal[string]
+	ProxyStatusText *ui.Signal[string]
+	ProxyErrorText  *ui.Signal[string]
+	FFmpegInputPath *ui.Signal[string]
+	ClipboardWatch  *ui.Signal[bool]
 
 	// Environment status.
 	FFmpegAvailable *ui.Signal[bool]
@@ -165,67 +182,99 @@ type App struct {
 	QueueRevision *ui.Signal[int]
 
 	// Internal synchronization for UI context & goroutines.
-	mu         sync.Mutex
-	uiCtx      *ui.Context
-	queueByID  map[string]*QueueRow
-	parseSeq   atomic.Uint64
-	failSeq    atomic.Uint64
-	parseMu    sync.Mutex
-	parseStop  context.CancelFunc
-	thumbMu    sync.Mutex
-	thumbStop  context.CancelFunc
-	thumbCtx   context.Context
-	batchTotal int
-	batchDone  int
+	mu             sync.Mutex
+	uiCtx          *ui.Context
+	queueByID      map[string]*QueueRow
+	lastSniffed    string
+	lastCopiedURL  string
+	parseSeq       atomic.Uint64
+	failSeq        atomic.Uint64
+	parseMu        sync.Mutex
+	parseStop      context.CancelFunc
+	thumbMu        sync.Mutex
+	thumbStop      context.CancelFunc
+	thumbCtx       context.Context
+	supportsFolder bool
 }
 
-// New constructs an App ready to attach to a MyGo window or ui.NewTester.
+// New constructs an App ready to attach to a MyGo window (Windows/Desktop/Android) or ui.NewTester.
 func New(opts Options) *App {
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	cfgStore := opts.ConfigStore
+	saved := config.Defaults()
+	if cfgStore != nil {
+		if loaded, err := cfgStore.Load(); err == nil {
+			saved = loaded
+		}
+	}
+
+	proxyRouter := opts.ProxyRouter
+	if proxyRouter == nil {
+		proxyRouter = netutil.NewProxyRouter(netutil.ProxyMode(saved.ProxyMode), saved.ProxyURL)
+	}
 
 	gifConverter := opts.GIFConverter
 	if gifConverter == nil {
 		gifConverter = gifconv.NewConverter()
+		if saved.FFmpegPath != "" {
+			gifConverter.SetCustomPath(saved.FFmpegPath)
+		}
 	}
 
 	resolver := opts.Resolver
 	if resolver == nil {
-		resolver = twitter.NewResolver()
+		resolver = twitter.NewResolver(
+			twitter.WithHTTPClient(proxyRouter.NewHTTPClient(20 * time.Second)),
+		)
 	}
 
 	dlManager := opts.Downloader
 	if dlManager == nil {
 		dlManager = downloader.NewManager(
+			downloader.WithHTTPClient(proxyRouter.NewHTTPClient(0)),
 			downloader.WithGIFConverter(gifConverter),
-			downloader.WithConcurrency(3),
+			downloader.WithConcurrency(parseConcurrency(saved.Concurrency)),
 		)
 	}
 
 	loadThumb := opts.LoadThumbnail
 	if loadThumb == nil {
-		loadThumb = defaultThumbnailLoader(httpClient)
+		loadThumb = defaultThumbnailLoader(proxyRouter.NewHTTPClient(15 * time.Second))
 	}
 
 	outDir := strings.TrimSpace(opts.OutputDir)
+	if outDir == "" {
+		outDir = strings.TrimSpace(saved.OutputDir)
+	}
 	if outDir == "" {
 		outDir = DefaultOutputDir()
 	}
 
 	ffmpegAvail := gifConverter.Available()
-	defaultGIFMode := GIFModeGIF
+	defaultGIFMode := saved.DefaultGIFMode
+	if defaultGIFMode != GIFModeGIF && defaultGIFMode != GIFModeMP4 {
+		defaultGIFMode = GIFModeGIF
+	}
 	if !ffmpegAvail {
 		defaultGIFMode = GIFModeMP4
 	}
 
+	gifPreset := saved.GIFPreset
+	if gifPreset == "" {
+		gifPreset = gifconv.PresetBalanced.DisplayLabel()
+	}
+
+	activeMode, activeCustom := proxyRouter.Settings()
 	thumbCtx, thumbStop := context.WithCancel(context.Background())
 
 	a := &App{
-		resolver:   resolver,
-		dlManager:  dlManager,
-		gifConv:    gifConverter,
-		loadThumb:  loadThumb,
-		platform:   opts.Platform,
-		httpClient: httpClient,
+		resolver:       resolver,
+		dlManager:      dlManager,
+		gifConv:        gifConverter,
+		proxyRouter:    proxyRouter,
+		cfgStore:       cfgStore,
+		loadThumb:      loadThumb,
+		platform:       opts.Platform,
+		supportsFolder: opts.Platform.SupportsFolder || opts.Platform.PickDirectory != nil,
 
 		InputText:     ui.NewSignal(""),
 		Parsing:       ui.NewSignal(false),
@@ -236,14 +285,23 @@ func New(opts Options) *App {
 		}),
 
 		OutputDir:      ui.NewSignal(outDir),
-		DefaultQuality: ui.NewSignal(QualityBest),
+		DefaultQuality: ui.NewSignal(saved.DefaultQuality),
 		DefaultGIFMode: ui.NewSignal(defaultGIFMode),
-		GIFPresetLabel: ui.NewSignal(gifconv.PresetBalanced.DisplayLabel()),
-		IncludeQuote:   ui.NewSignal(true),
-		Concurrency:    ui.NewSignal(Conc3),
+		GIFPresetLabel: ui.NewSignal(gifPreset),
+		IncludeQuote:   ui.NewSignal(saved.IncludeQuote),
+		Concurrency:    ui.NewSignal(saved.Concurrency),
 		MediaFilter:    ui.NewSignal(FilterAll),
 		SplitRatio:     ui.NewSignal[float32](58),
-		DarkMode:       ui.NewSignal(0),
+		MobileTab:      ui.NewSignal(0),
+		DarkMode:       ui.NewSignal(saved.ThemeMode),
+
+		SettingsOpen:    ui.NewSignal(false),
+		ProxyModeLabel:  ui.NewSignal(activeMode.DisplayLabel()),
+		ProxyCustomURL:  ui.NewSignal(activeCustom),
+		ProxyStatusText: ui.NewSignal(proxyRouter.ActiveSummary("https://api.fxtwitter.com")),
+		ProxyErrorText:  ui.NewSignal(""),
+		FFmpegInputPath: ui.NewSignal(saved.FFmpegPath),
+		ClipboardWatch:  ui.NewSignal(saved.ClipboardWatch),
 
 		FFmpegAvailable: ui.NewSignal(ffmpegAvail),
 		FFmpegPath:      ui.NewSignal(gifConverter.Path()),
@@ -307,18 +365,166 @@ func (a *App) postToUI(fn func()) {
 	}
 }
 
+// SaveConfig persists current user settings to disk if a config.Store is attached.
+func (a *App) SaveConfig() {
+	if a.cfgStore == nil {
+		return
+	}
+	mode, customURL := a.proxyRouter.Settings()
+	cfg := config.Settings{
+		OutputDir:      a.OutputDir.Peek(),
+		ProxyMode:      string(mode),
+		ProxyURL:       customURL,
+		FFmpegPath:     strings.TrimSpace(a.FFmpegInputPath.Peek()),
+		DefaultQuality: a.DefaultQuality.Peek(),
+		DefaultGIFMode: a.DefaultGIFMode.Peek(),
+		GIFPreset:      a.GIFPresetLabel.Peek(),
+		IncludeQuote:   a.IncludeQuote.Peek(),
+		Concurrency:    a.Concurrency.Peek(),
+		ClipboardWatch: a.ClipboardWatch.Peek(),
+		ThemeMode:      a.DarkMode.Peek(),
+	}
+	_ = a.cfgStore.Save(cfg)
+}
+
 // ApplyConcurrency updates the downloader worker pool limit based on the Concurrency dropdown.
 func (a *App) ApplyConcurrency(label string) {
-	n := 3
+	a.dlManager.SetConcurrency(parseConcurrency(label))
+}
+
+func parseConcurrency(label string) int {
 	switch label {
 	case Conc1:
-		n = 1
+		return 1
 	case Conc2:
-		n = 2
+		return 2
 	case Conc5:
-		n = 5
+		return 5
+	default:
+		return 3
 	}
-	a.dlManager.SetConcurrency(n)
+}
+
+// OpenSettings opens the settings dialog and refreshes detected system proxy summary.
+func (a *App) OpenSettings() {
+	a.ProxyErrorText.Set("")
+	a.ProxyStatusText.Set(a.proxyRouter.ActiveSummary("https://api.fxtwitter.com"))
+	a.SettingsOpen.Set(true)
+}
+
+// ApplyProxySettings validates and applies the selected proxy mode and custom URL immediately.
+func (a *App) ApplyProxySettings() {
+	c := ui.Current()
+	mode := netutil.ModeFromLabel(a.ProxyModeLabel.Peek())
+	rawURL := strings.TrimSpace(a.ProxyCustomURL.Peek())
+
+	if err := a.proxyRouter.Configure(mode, rawURL); err != nil {
+		a.ProxyErrorText.Set(err.Error())
+		return
+	}
+	a.ProxyErrorText.Set("")
+	summary := a.proxyRouter.ActiveSummary("https://api.fxtwitter.com")
+	a.ProxyStatusText.Set(summary)
+	a.SaveConfig()
+	showToast(c, "网络代理已生效："+summary)
+}
+
+// RefreshFFmpeg applies the custom ffmpeg input path (or auto-detects when empty).
+func (a *App) RefreshFFmpeg() {
+	c := ui.Current()
+	custom := strings.TrimSpace(a.FFmpegInputPath.Peek())
+	resolved := a.gifConv.SetCustomPath(custom)
+	avail := resolved != ""
+	a.FFmpegAvailable.Set(avail)
+	a.FFmpegPath.Set(resolved)
+	if avail && a.DefaultGIFMode.Peek() == GIFModeMP4 && custom != "" {
+		a.DefaultGIFMode.Set(GIFModeGIF)
+	}
+	a.SaveConfig()
+	if avail {
+		showToast(c, "已检测到 ffmpeg："+filepath.Base(resolved))
+	} else {
+		showErrorToast(c, "未找到可用的 ffmpeg", "可安装 ffmpeg（"+gifconv.InstallHint()+"）或手动选择 ffmpeg.exe")
+	}
+}
+
+// PickFFmpegFile opens a native file dialog to choose ffmpeg.exe.
+func (a *App) PickFFmpegFile() {
+	c := ui.Current()
+	if a.platform.PickFFmpegFile == nil {
+		return
+	}
+	cur := a.FFmpegInputPath.Peek()
+	go func() {
+		chosen, err := a.platform.PickFFmpegFile(cur)
+		if err != nil {
+			c.Post(func() {
+				showErrorToast(c, "选择 ffmpeg 失败", err.Error())
+			})
+			return
+		}
+		if strings.TrimSpace(chosen) == "" {
+			return
+		}
+		c.Post(func() {
+			a.FFmpegInputPath.Set(chosen)
+			a.RefreshFFmpeg()
+		})
+	}()
+}
+
+// HandleClipboardChange responds to OS clipboard changes when ClipboardWatch is enabled.
+// Safe to call from any goroutine.
+func (a *App) HandleClipboardChange(text string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	a.postToUI(func() {
+		if !a.ClipboardWatch.Peek() {
+			return
+		}
+		a.mu.Lock()
+		sameAsCopied := trimmed == a.lastCopiedURL
+		sameAsSniffed := trimmed == a.lastSniffed
+		a.mu.Unlock()
+		if sameAsCopied || sameAsSniffed {
+			return
+		}
+
+		refs := twitter.ExtractRefs(trimmed)
+		if len(refs) == 0 {
+			return
+		}
+		a.mu.Lock()
+		a.lastSniffed = trimmed
+		a.mu.Unlock()
+
+		cur := strings.TrimSpace(a.InputText.Peek())
+		if cur == "" {
+			a.InputText.Set(trimmed)
+		} else if !strings.Contains(cur, trimmed) {
+			a.InputText.Set(cur + "\n" + trimmed)
+		}
+		if a.uiCtx != nil {
+			showToast(a.uiCtx, fmt.Sprintf("已自动捕获剪贴板中的 %d 条推特链接", len(refs)))
+		}
+	})
+}
+
+// IngestExternalURLs accepts tweet URLs from Windows second-instance CLI arguments or Android Share intents.
+// Safe to call from any goroutine.
+func (a *App) IngestExternalURLs(raw string) {
+	refs := twitter.ExtractRefs(raw)
+	if len(refs) == 0 {
+		return
+	}
+	a.postToUI(func() {
+		a.InputText.Set(strings.TrimSpace(raw))
+		if a.uiCtx != nil && !a.Parsing.Peek() {
+			a.parseRefs(a.uiCtx, refs)
+		}
+	})
 }
 
 func showToast(c *ui.Context, title string) {
@@ -519,7 +725,6 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 			}
 
 			if len(addedTweets) > 0 {
-				// Prepend newly parsed tweets so the freshest links appear right at the top.
 				merged := make([]*ParsedTweetEntry, 0, len(addedTweets)+len(existing))
 				merged = append(merged, addedTweets...)
 				merged = append(merged, existing...)
@@ -535,7 +740,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 			if len(addedTweets) > 0 {
 				showToast(c, fmt.Sprintf("成功解析 %d 条推文，共发现 %d 个媒体项", len(addedTweets), mediaCount))
 			} else if len(newFailures) > 0 {
-				showErrorToast(c, "解析未获取到可下载媒体", "请查看左侧错误提示或检查推文是否公开")
+				showErrorToast(c, "解析未获取到可下载媒体", "如遇网络超时，请点击右上角「设置」检查系统或自定义代理")
 			} else {
 				showToast(c, "这些推文已在解析列表中")
 			}
@@ -670,7 +875,7 @@ func (a *App) EnqueueMedia(row *MediaRow) {
 
 	convertGIF := row.Item.Type == twitter.MediaGIF && row.GIFModeIdx.Peek() == 0
 	if convertGIF && !a.FFmpegAvailable.Peek() {
-		showErrorToast(c, "未检测到 ffmpeg", fmt.Sprintf("转为 .gif 需要 ffmpeg（可运行 %s 安装），或切换为「原 MP4」直接保存", gifconv.InstallHint()))
+		showErrorToast(c, "未检测到 ffmpeg", fmt.Sprintf("转为 .gif 需要 ffmpeg（可运行 %s 安装，或在设置中指定 ffmpeg.exe），或切换为「原画 MP4」", gifconv.InstallHint()))
 		return
 	}
 
@@ -713,7 +918,6 @@ func (a *App) EnqueueAllVisible() {
 			}
 			convertGIF := row.Item.Type == twitter.MediaGIF && row.GIFModeIdx.Peek() == 0
 			if convertGIF && !ffmpegOK {
-				// Gracefully fall back to original MP4 during batch download if ffmpeg is unavailable.
 				convertGIF = false
 				skippedGIF++
 			}
@@ -756,6 +960,9 @@ func (a *App) CopyMediaURL(row *MediaRow) {
 	if v.URL == "" {
 		return
 	}
+	a.mu.Lock()
+	a.lastCopiedURL = v.URL
+	a.mu.Unlock()
 	c.WriteClipboard(v.URL)
 	showToast(c, "已复制媒体直链到剪贴板")
 }
@@ -824,7 +1031,7 @@ func (a *App) ChooseOutputDir() {
 		chosen, err := a.platform.PickDirectory(current)
 		if err != nil {
 			c.Post(func() {
-				c.AddToast(ui.Toast{Title: "选择目录失败", Description: err.Error(), Type: "error"})
+				showErrorToast(c, "选择目录失败", err.Error())
 			})
 			return
 		}
@@ -833,7 +1040,8 @@ func (a *App) ChooseOutputDir() {
 		}
 		c.Post(func() {
 			a.OutputDir.Set(chosen)
-			c.Toast("保存目录已更新")
+			a.SaveConfig()
+			showToast(c, "保存目录已更新")
 		})
 	}()
 }
@@ -843,12 +1051,12 @@ func (a *App) OpenOutputDir() {
 	c := ui.Current()
 	dir := a.OutputDir.Peek()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		c.AddToast(ui.Toast{Title: "无法创建目录", Description: err.Error(), Type: "error"})
+		showErrorToast(c, "无法创建目录", err.Error())
 		return
 	}
 	if a.platform.OpenPath != nil {
 		if err := a.platform.OpenPath(dir); err != nil {
-			c.AddToast(ui.Toast{Title: "打开目录失败", Description: err.Error(), Type: "error"})
+			showErrorToast(c, "打开目录失败", err.Error())
 		}
 	}
 }
@@ -860,11 +1068,11 @@ func (a *App) OpenDownloadedFile(row *QueueRow) {
 		return
 	}
 	if err := a.platform.OpenPath(row.FilePath.Peek()); err != nil {
-		c.AddToast(ui.Toast{Title: "打开文件失败", Description: err.Error(), Type: "error"})
+		showErrorToast(c, "打开文件失败", err.Error())
 	}
 }
 
-// RevealDownloadedFile highlights a completed media file in Finder / Explorer / file manager.
+// RevealDownloadedFile highlights a completed media file in Explorer / Finder / Share sheet.
 func (a *App) RevealDownloadedFile(row *QueueRow) {
 	if row == nil || a.platform.ShowInFolder == nil {
 		return
@@ -874,17 +1082,9 @@ func (a *App) RevealDownloadedFile(row *QueueRow) {
 
 // CycleTheme toggles between System (0), Light (1), and Dark (2) themes.
 func (a *App) CycleTheme() {
-	c := ui.Current()
 	next := (a.DarkMode.Peek() + 1) % 3
 	a.DarkMode.Set(next)
-	switch next {
-	case 0:
-		c.SetTheme(nil)
-	case 1:
-		c.SetTheme(ui.LightTheme())
-	case 2:
-		c.SetTheme(ui.DarkTheme())
-	}
+	a.SaveConfig()
 }
 
 // ensureQueueRow creates a QueueRow on the main thread if it doesn't exist yet.
