@@ -22,6 +22,7 @@ type Settings struct {
 	Concurrency    string `json:"concurrency"`
 	ClipboardWatch bool   `json:"clipboard_watch"`
 	ThemeMode      int    `json:"theme_mode"`
+	AuthScreenName string `json:"auth_screen_name,omitempty"`
 }
 
 // Defaults returns fresh initial preferences.

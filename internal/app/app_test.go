@@ -708,6 +708,216 @@ func TestAccountExplorerFilterBatchAndPreview(t *testing.T) {
 	}
 }
 
+type mockAuthService struct {
+	available   bool
+	loggedIn    bool
+	screenName  string
+	openCalls   int
+	logoutCalls int
+	mediaPage   *twitter.AccountMediaPage
+	authTweet   *twitter.Tweet
+}
+
+func (m *mockAuthService) Available() bool { return m.available }
+func (m *mockAuthService) CheckSession(context.Context) (AuthState, error) {
+	return AuthState{LoggedIn: m.loggedIn, ScreenName: m.screenName}, nil
+}
+func (m *mockAuthService) OpenLogin(onUpdate func(AuthState)) error {
+	m.openCalls++
+	m.loggedIn = true
+	if m.screenName == "" {
+		m.screenName = "demo_user"
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		onUpdate(AuthState{LoggedIn: true, ScreenName: m.screenName})
+	}()
+	return nil
+}
+func (m *mockAuthService) OpenBrowserWindow() error { return nil }
+func (m *mockAuthService) ImportCookies(_ context.Context, _, _ string) (AuthState, error) {
+	m.loggedIn = true
+	return AuthState{LoggedIn: true, ScreenName: m.screenName}, nil
+}
+func (m *mockAuthService) Logout(context.Context) error {
+	m.logoutCalls++
+	m.loggedIn = false
+	return nil
+}
+func (m *mockAuthService) SyncProxy() error { return nil }
+func (m *mockAuthService) FetchAccountMedia(_ context.Context, _, _ string, _ int) (*twitter.AccountMediaPage, error) {
+	if !m.loggedIn {
+		return nil, ErrAuthExpired
+	}
+	return m.mediaPage, nil
+}
+func (m *mockAuthService) ResolveTweet(_ context.Context, _ twitter.TweetRef) (*twitter.Tweet, error) {
+	if !m.loggedIn {
+		return nil, ErrAuthExpired
+	}
+	return m.authTweet, nil
+}
+func (m *mockAuthService) Close() {}
+
+func TestOneClickLoginModeFlow(t *testing.T) {
+	thumb := makeTestThumbnail(t, 40, 88, 175)
+	authSvc := &mockAuthService{
+		available:  true,
+		screenName: "bella_x",
+		mediaPage: &twitter.AccountMediaPage{
+			Profile: &twitter.AccountProfile{
+				Name:       "Sensitive Creator",
+				ScreenName: "yuumeilyn",
+				Followers:  1190000,
+				MediaCount: 391,
+				Verified:   true,
+			},
+			NextCursor: "wv|yuumeilyn|1",
+			Tweets: []*twitter.Tweet{
+				{
+					ID:     "7701",
+					Source: "X 登录态",
+					Author: twitter.Author{Name: "Sensitive Creator", ScreenName: "yuumeilyn"},
+					Text:   "Age-restricted video unlocked via X login mode",
+					Likes:  12400,
+					Views:  580000,
+					Media: []twitter.MediaItem{
+						{
+							ID:           "m7701",
+							TweetID:      "7701",
+							AuthorHandle: "yuumeilyn",
+							Index:        1,
+							Type:         twitter.MediaVideo,
+							ThumbnailURL: "https://pbs.twimg.com/thumb/7701.jpg",
+							Width:        1080,
+							Height:       1920,
+							DurationSec:  14,
+							Variants: []twitter.Variant{
+								{URL: "https://video.twimg.com/ext_tw_video/7701/pu/vid/avc1/720x1280/a.mp4", Container: "mp4", Width: 720, Height: 1280, Bitrate: 2176000, Label: "720p (720×1280) · 2.2 Mbps"},
+							},
+						},
+					},
+				},
+			},
+		},
+		authTweet: &twitter.Tweet{
+			ID:     "2132110005495316753",
+			Source: "X 登录态",
+			Author: twitter.Author{Name: "Private Author", ScreenName: "priv"},
+			Text:   "Protected tweet video",
+			Media: []twitter.MediaItem{
+				{
+					ID:           "m8801",
+					TweetID:      "2132110005495316753",
+					AuthorHandle: "priv",
+					Index:        1,
+					Type:         twitter.MediaVideo,
+					Width:        1280,
+					Height:       720,
+					Variants: []twitter.Variant{
+						{URL: "https://video.twimg.com/ext_tw_video/2132110005495316753/pu/vid/avc1/1280x720/a.mp4", Container: "mp4", Width: 1280, Height: 720, Bitrate: 2176000, Label: "720p (1280×720) · 2.2 Mbps"},
+					},
+				},
+			},
+		},
+	}
+
+	application := New(Options{
+		Resolver:       &mockResolver{tweets: map[string]*twitter.Tweet{}},
+		AccountFetcher: &mockAccountFetcher{pages: map[string]*twitter.AccountMediaPage{}},
+		AuthService:    authSvc,
+		OutputDir:      t.TempDir(),
+		LoadThumbnail: func(_ context.Context, _ string) (ui.ImageSource, error) {
+			return thumb, nil
+		},
+		Platform: PlatformHooks{
+			CustomChrome:   true,
+			SupportsFolder: true,
+			MinimizeWindow: func() {},
+			ToggleMaximize: func() bool { return false },
+			CloseWindow:    func() {},
+		},
+	})
+
+	tt := ui.NewTester(application.View, 1180, 780)
+	defer tt.Close()
+
+	// 1. Foolproof 1-click login: clicking top-bar "X 账号登录" immediately opens native login window.
+	if !tt.HasText("登录 X") {
+		t.Fatalf("expected 登录 X button before login, got %q", tt.Texts())
+	}
+	if err := tt.Click("X 账号登录"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return application.AuthLoggedIn.Peek() && application.AuthScreenName.Peek() == "bella_x"
+	})
+	if authSvc.openCalls != 1 || !tt.HasText("@bella_x") {
+		t.Fatalf("expected 1-click login to complete and show @bella_x; openCalls=%d texts=%q", authSvc.openCalls, tt.Texts())
+	}
+
+	// 2. Link parser automatically falls back to authenticated ResolveTweet for protected/NSFW links.
+	application.InputText.Set("https://x.com/priv/status/2132110005495316753")
+	tt.Frame()
+	if err := tt.Click("解析链接"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.Parsing.Peek() && len(application.Tweets.Peek()) == 1
+	})
+	if !tt.HasText("X 登录态") {
+		t.Fatalf("expected authenticated tweet source pill, got %q", tt.Texts())
+	}
+
+	// 3. Account Explorer routes through AuthService and unlocks sensitive account media.
+	if err := tt.Click("账号抓取"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	application.AccountInput.Set("@yuumeilyn")
+	tt.Frame()
+	if err := tt.Click("抓取媒体"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.AccountLoading.Peek() && len(application.AccountRows.Peek()) == 1
+	})
+	if !tt.HasText("登录模式已开启") || !tt.HasText("Sensitive Creator") {
+		t.Fatalf("expected logged-in account explorer results, got %q", tt.Texts())
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v21-desktop-account-logged-in.png"))
+	}
+
+	// 4. Clicking logged-in @bella_x button opens clean account management dialog; Logout resets state.
+	if err := tt.Click("X 账号登录"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !application.AuthDialogOpen.Peek() || !tt.HasText("当前已登录 @bella_x") {
+		t.Fatalf("expected auth management dialog to open, got %q", tt.Texts())
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v21-auth-dialog-logged-in.png"))
+	}
+	if err := tt.Click("退出登录"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.AuthLoggedIn.Peek()
+	})
+	if authSvc.logoutCalls != 1 || !tt.HasText("登录 X") {
+		t.Fatalf("expected clean logout back to 登录 X, logoutCalls=%d texts=%q", authSvc.logoutCalls, tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects detected: %v", se)
+	}
+}
+
 func saveScreenshot(t *testing.T, tt *ui.Tester, path string) {
 	t.Helper()
 	for i := 0; i < 40 && tt.Animating(); i++ {

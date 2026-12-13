@@ -13,6 +13,7 @@ import (
 
 	"twitter-downloader/internal/app"
 	"twitter-downloader/internal/config"
+	"twitter-downloader/internal/netutil"
 )
 
 func preparePlatformApp() bool {
@@ -26,9 +27,15 @@ func preparePlatformApp() bool {
 
 	cfgPath := resolveConfigPath()
 	defaultOut := resolveDefaultDownloadsDir()
+	cfgStore := config.NewStore(cfgPath)
+	savedCfg, _ := cfgStore.Load()
+	proxyRouter := netutil.NewProxyRouter(netutil.ProxyMode(savedCfg.ProxyMode), savedCfg.ProxyURL)
+	xAuth := newDesktopXAuthService(proxyRouter, func() *mygo.Window { return mainWin })
 
 	application := app.New(app.Options{
-		ConfigStore: config.NewStore(cfgPath),
+		ConfigStore: cfgStore,
+		ProxyRouter: proxyRouter,
+		AuthService: xAuth,
 		OutputDir:   defaultOut,
 		Platform: app.PlatformHooks{
 			SupportsFolder: true,
@@ -142,10 +149,18 @@ func preparePlatformApp() bool {
 			Content:           ui.View(application.View),
 		})
 
+		// Ensure hidden X WebView worker closes when the main window closes so the process exits cleanly.
+		mainWin.OnClosed(func() {
+			xAuth.Close()
+		})
+
 		stopClipWatch = mygo.Clipboard.OnChanged(func() {
 			text := mygo.Clipboard.ReadText()
 			application.HandleClipboardChange(text)
 		})
+
+		// Silently restore persisted X login session (without popping any window).
+		application.RestoreAuthSessionAsync()
 
 		if len(os.Args) > 1 {
 			application.IngestExternalURLs(strings.Join(os.Args[1:], "\n"))
@@ -156,6 +171,7 @@ func preparePlatformApp() bool {
 		if stopClipWatch != nil {
 			stopClipWatch()
 		}
+		xAuth.Close()
 		application.SaveConfig()
 		application.Close()
 	})

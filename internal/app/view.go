@@ -89,6 +89,7 @@ func (a *App) View() {
 		})
 
 		a.settingsDialog()
+		a.authDialog()
 		a.previewDialog()
 	})
 }
@@ -119,11 +120,11 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorWhite))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.0.1").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+			ui.Text("v2.1.0").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 		})
 
 		// Primary view navigation pills.
-		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.PaddingLeft(8), s.Shrink(0)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.PaddingLeft(6), s.Shrink(0)).Children(func() {
 			a.navPill(TabLinks, iconLink, "链接解析", nil)
 			a.navPill(TabAccount, iconUser, "账号抓取", nil)
 			a.navPill(TabQueue, iconDownload, "下载队列", func() string {
@@ -141,8 +142,35 @@ func (a *App) customTitleBar() {
 		ui.Box().DragWindow().OnWindowDoubleClick(a.ToggleMaximizeWindow).
 			Style(s.Grow(1), s.Height(s.Fill))
 
-		// Utility controls (proxy, GIF engine, save dir, theme, settings).
+		// Utility controls (one-click X Login, proxy, GIF engine, save dir, theme, settings).
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+			ui.ButtonBase().
+				Label("X 账号登录").
+				Style(
+					styleIconBtn,
+					s.Dynamic(func() s.Attr {
+						if a.AuthLoggedIn.Get() {
+							return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkFg), s.TextColor(colorOkFg))
+						}
+						return s.Of(s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg))
+					}),
+				).
+				Tooltip(func() string {
+					if a.AuthLoggedIn.Get() {
+						return "已登录 X 账号：支持抓取敏感账号与完整历史媒体（点击管理或退出）"
+					}
+					return "一键弹出 X 登录窗口，登录完成后自动同步并关闭（免复制 Cookie）"
+				}).
+				OnClick(a.HandleAuthButtonClick).
+				Children(func() {
+					ui.Show(a.AuthLoggedIn, func() {
+						ui.Icon(iconShieldCheck).Style(s.Width(13), s.Height(13))
+					}, func() {
+						ui.Icon(iconLogin).Style(s.Width(13), s.Height(13))
+					})
+					ui.Text(a.AuthDisplayLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold))
+				})
+
 			ui.ButtonBase().Style(styleIconBtn).OnClick(a.OpenSettings).
 				Tooltip("点击配置 Windows 系统代理或自定义 HTTP/SOCKS5 代理").
 				Children(func() {
@@ -171,7 +199,7 @@ func (a *App) customTitleBar() {
 				Tooltip(func() string { return "打开保存目录：" + a.OutputDir.Get() }).
 				Children(func() {
 					ui.Icon(iconFolder).Style(s.Width(13), s.Height(13))
-					ui.Text(func() string { return shortenPath(a.OutputDir.Get(), 14) }).Style(s.FontSize(11))
+					ui.Text(func() string { return shortenPath(a.OutputDir.Get(), 11) }).Style(s.FontSize(11))
 				})
 
 			ui.ButtonBase().Style(styleIconBtn).Label("切换主题").OnClick(a.CycleTheme).
@@ -271,6 +299,26 @@ func (a *App) compactHeaderBar() {
 			ui.Text("XFlow").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+			ui.ButtonBase().
+				Label("X 账号登录").
+				Style(
+					styleIconBtn,
+					s.Dynamic(func() s.Attr {
+						if a.AuthLoggedIn.Get() {
+							return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkFg), s.TextColor(colorOkFg))
+						}
+						return s.Of(s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg))
+					}),
+				).
+				OnClick(a.HandleAuthButtonClick).
+				Children(func() {
+					ui.Show(a.AuthLoggedIn, func() {
+						ui.Icon(iconShieldCheck).Style(s.Width(13), s.Height(13))
+					}, func() {
+						ui.Icon(iconLogin).Style(s.Width(13), s.Height(13))
+					})
+					ui.Text(a.AuthDisplayLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold))
+				})
 			ui.ButtonBase().Style(styleIconBtn).Label("设置").OnClick(a.OpenSettings).Children(func() {
 				ui.Icon(iconSettings).Style(s.Width(14), s.Height(14))
 				ui.Text("设置").Style(s.FontSize(11))
@@ -491,9 +539,44 @@ func (a *App) settingsDialog() {
 			})
 		})
 
-		// Section 3: Clipboard & Downloads.
+		// Section 3: Clipboard, X Login & Downloads.
 		ui.Column().Style(styleDialogSection).Children(func() {
-			ui.Text("下载与快捷体验").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			ui.Text("下载与账号登录").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text("X 登录模式").Style(styleCompactLabel)
+					ui.Box().Style(
+						stylePill,
+						s.Dynamic(func() s.Attr {
+							if a.AuthLoggedIn.Get() {
+								return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
+							}
+							return s.Of(s.Background(colorMutedBg), s.TextColor(colorMutedFg))
+						}),
+					).Children(func() {
+						ui.Text(func() string {
+							if a.AuthLoggedIn.Get() {
+								if sn := a.AuthScreenName.Get(); sn != "" {
+									return "已登录 @" + sn
+								}
+								return "已登录"
+							}
+							return "未登录"
+						})
+					})
+				})
+				ui.ButtonBase().Label("管理 X 登录").Style(styleActionGhost).OnClick(func() {
+					a.SettingsOpen.Set(false)
+					a.HandleAuthButtonClick()
+				}).Children(func() {
+					ui.Text(func() string {
+						if a.AuthLoggedIn.Get() {
+							return "管理登录态"
+						}
+						return "一键登录 X"
+					})
+				})
+			})
 			ui.Switch(a.ClipboardWatch, "自动嗅探剪贴板中的推特链接（复制链接时自动填入）")
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				ui.Text("并发下载线程").Style(styleCompactLabel)
@@ -507,6 +590,113 @@ func (a *App) settingsDialog() {
 					ui.Button("更改目录").OnClick(a.ChooseOutputDir)
 				})
 			}
+		})
+	})
+}
+
+func (a *App) authDialog() {
+	ui.Dialog(a.AuthDialogOpen, func(panel ui.Element) {
+		panel.Style(styleDialogPanel)
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Show(a.AuthLoggedIn, func() {
+					ui.Icon(iconShieldCheck).Style(s.Width(16), s.Height(16), s.TextColor(colorOkFg))
+				}, func() {
+					ui.Icon(iconLogin).Style(s.Width(16), s.Height(16), s.TextColor(colorBrandFg))
+				})
+				ui.Text("X 账号登录模式").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+			})
+			ui.ButtonBase().Label("关闭账号窗口").Style(styleActionGhost).OnClick(func() { a.AuthDialogOpen.Set(false) }).
+				Children(func() { ui.Text("完成") })
+		})
+
+		ui.Show(a.AuthLoggedIn, func() {
+			ui.Column().Style(styleDialogSection).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(func() string {
+							if sn := a.AuthScreenName.Get(); sn != "" {
+								return "当前已登录 @" + sn
+							}
+							return "当前已登录 X 账号"
+						}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						ui.Text("自动持久化").Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg))
+					})
+				})
+				ui.Text("抓取敏感/年龄限制账号、私密关注账号与翻页完整历史时将自动复用此会话；下次打开软件免重新登录。").
+					Style(styleMetaText)
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					ui.ButtonBase().Label("打开 X 检查会话").Style(styleActionPrimary).
+						Disabled(a.AuthBusy).
+						OnClick(a.OpenAuthBrowserWindow).
+						Children(func() {
+							ui.Icon(iconGlobe).Style(s.Width(13), s.Height(13))
+							ui.Text("打开 X 检查会话")
+						})
+					ui.ButtonBase().Label("刷新状态").Style(styleActionGhost).
+						Disabled(a.AuthBusy).
+						OnClick(a.RefreshAuthSession).
+						Children(func() { ui.Text("刷新状态") })
+					ui.ButtonBase().Label("退出登录").Style(styleActionGhost, s.BorderColor(colorErrFg), s.TextColor(colorErrFg)).
+						Disabled(a.AuthBusy).
+						OnClick(a.LogoutX).
+						Children(func() { ui.Text("退出登录") })
+				})
+			})
+		}, func() {
+			ui.Column().Style(styleDialogSection).Children(func() {
+				ui.Text("一键傻瓜式登录（推荐）").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+				ui.Text("点击下方按钮会弹出官方 X 登录窗（自动跟随你的系统/自定义代理）。登录完成后窗口会自动关闭并同步，无需手动复制 Cookie。").
+					Style(styleMetaText)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.ButtonBase().Label("一键打开 X 登录窗口").Style(styleActionPrimary).
+						Disabled(a.AuthBusy).
+						OnClick(a.StartOneClickLogin).
+						Children(func() {
+							ui.Icon(iconLogin).Style(s.Width(14), s.Height(14))
+							ui.Text("一键打开 X 登录窗口")
+						})
+					ui.Show(a.AuthBusy, func() {
+						ui.Spinner().Label("正在同步登录状态")
+					})
+				})
+			})
+		})
+
+		ui.Show(func() bool { return a.AuthErrorText.Get() != "" }, func() {
+			ui.Text(a.AuthErrorText).Style(s.FontSize(11), s.TextColor(colorErrFg))
+		})
+
+		// Optional collapsible manual cookie fallback (hidden by default to keep UX foolproof).
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.ButtonBase().Label("手动粘贴 Cookie").Style(styleChipBtn).OnClick(func() {
+				a.AuthManualOpen.Set(!a.AuthManualOpen.Peek())
+			}).Children(func() {
+				ui.Text(func() string {
+					if a.AuthManualOpen.Get() {
+						return "收起手动导入 Cookie"
+					}
+					return "高级备用：手动粘贴 Cookie（免弹窗）"
+				})
+			})
+
+			ui.Show(a.AuthManualOpen, func() {
+				ui.Column().Style(styleDialogSection).Children(func() {
+					ui.Text("支持直接粘贴 auth_token=...; ct0=...、JSON 数组或 cookies.txt 内容。").Style(styleMetaText)
+					ui.TextArea(a.AuthCookieInput).
+						Lines(2, 3).
+						Placeholder("auth_token=...; ct0=...").
+						Style(s.Width(s.Fill))
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End)).Children(func() {
+						ui.ButtonBase().Label("导入并启用").Style(styleActionPrimary).
+							Disabled(func() bool { return a.AuthBusy.Get() || strings.TrimSpace(a.AuthCookieInput.Get()) == "" }).
+							OnClick(a.ImportAuthCookieString).
+							Children(func() { ui.Text("导入并启用") })
+					})
+				})
+			})
 		})
 	})
 }

@@ -71,7 +71,7 @@ func (a *App) accountWorkspace(compact bool) {
 				})
 			})
 
-			// Quick suggestion chips + profile summary toggle row.
+			// Quick suggestion chips + login mode status pill.
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 					ui.Text("快速试试").Style(styleMetaText)
@@ -83,8 +83,24 @@ func (a *App) accountWorkspace(compact bool) {
 					}
 				})
 
-				ui.Show(func() bool { return a.AccountError.Get() != "" }, func() {
-					ui.Text(a.AccountError).Style(s.FontSize(11), s.TextColor(colorErrFg))
+				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					ui.Show(a.AuthLoggedIn, func() {
+						ui.Row().Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg), s.Align(s.Center), s.Gap(4)).Children(func() {
+							ui.Icon(iconShieldCheck).Style(s.Width(12), s.Height(12))
+							ui.Text("登录模式已开启 · 可抓敏感账号与完整历史")
+						})
+					}, func() {
+						ui.ButtonBase().Label("受限账号抓不全？一键登录 X").Style(styleChipBtn, s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg)).
+							OnClick(a.HandleAuthButtonClick).
+							Children(func() {
+								ui.Icon(iconLogin).Style(s.Width(11), s.Height(11))
+								ui.Text("受限账号抓不全？一键登录 X 解锁完整抓取")
+							})
+					})
+
+					ui.Show(func() bool { return a.AccountError.Get() != "" }, func() {
+						ui.Text(a.AccountError).Style(s.FontSize(11), s.TextColor(colorErrFg))
+					})
 				})
 			})
 		})

@@ -28,7 +28,7 @@ func TestMainAppViewAndMenu(t *testing.T) {
 	tt := ui.NewTester(application.View, 1180, 780)
 	defer tt.Close()
 
-	for _, want := range []string{"XFlow", "v2.0.1", "链接解析", "账号抓取", "下载队列", "解析链接"} {
+	for _, want := range []string{"XFlow", "v2.1.0", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected %q in view, got texts: %q", want, tt.Texts())
 		}

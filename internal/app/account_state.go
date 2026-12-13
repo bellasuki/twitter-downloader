@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -80,6 +81,7 @@ func (a *App) LoadMoreAccountPages(maxPages int) {
 func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPages int) {
 	seq := a.accountSeq.Add(1)
 	isFresh := startCursor == ""
+	useAuth := a.AuthLoggedIn.Peek() && a.authService != nil && (isFresh || strings.HasPrefix(startCursor, "wv|"))
 
 	a.accountMu.Lock()
 	if a.accountStop != nil {
@@ -102,21 +104,52 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 		defaultGIFIdx = 1
 	}
 
+	seenKeys := make(map[string]bool)
+	if !isFresh {
+		for _, r := range a.AccountRows.Peek() {
+			seenKeys[r.Key] = true
+		}
+	}
+
 	go func() {
 		defer cancel()
 		cursor := startCursor
 		totalAdded := 0
 		pagesFetched := 0
-		seenKeys := make(map[string]bool)
-		if !isFresh {
-			for _, r := range a.AccountRows.Peek() {
-				seenKeys[r.Key] = true
-			}
-		}
 
 		for pageIdx := 0; pageIdx < maxPages; pageIdx++ {
 			isFirstOfFresh := isFresh && pageIdx == 0
-			page, err := a.accountFetcher.FetchAccountMedia(ctx, handle, cursor, accountPageSize)
+			var (
+				page *twitter.AccountMediaPage
+				err  error
+			)
+			if useAuth {
+				page, err = a.authService.FetchAccountMedia(ctx, handle, cursor, accountPageSize)
+				if errors.Is(err, ErrAuthExpired) {
+					c.Post(func() {
+						if a.accountSeq.Load() != seq {
+							return
+						}
+						a.AuthLoggedIn.Set(false)
+						a.AuthScreenName.Set("")
+						a.SaveConfig()
+						a.AccountLoading.Set(false)
+						a.AccountMoreBusy.Set(false)
+						a.AccountError.Set(ErrAuthExpired.Error())
+						showErrorToast(c, "X 登录已过期", "请点击顶部「登录 X」一键重新登录")
+					})
+					return
+				}
+				if err != nil && isFirstOfFresh && a.accountFetcher != nil {
+					if fb, fbErr := a.accountFetcher.FetchAccountMedia(ctx, handle, "", accountPageSize); fbErr == nil {
+						page = fb
+						err = nil
+						useAuth = false
+					}
+				}
+			} else {
+				page, err = a.accountFetcher.FetchAccountMedia(ctx, handle, cursor, accountPageSize)
+			}
 			if ctx.Err() != nil {
 				return
 			}

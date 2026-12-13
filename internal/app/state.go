@@ -64,6 +64,7 @@ type Options struct {
 	GIFConverter   *gifconv.Converter
 	ProxyRouter    *netutil.ProxyRouter
 	ConfigStore    *config.Store
+	AuthService    AuthService
 	LoadThumbnail  ThumbnailLoader
 	OpenVideo      VideoOpener
 	Platform       PlatformHooks
@@ -176,6 +177,7 @@ type QueueRow struct {
 type App struct {
 	resolver       TweetResolver
 	accountFetcher AccountMediaFetcher
+	authService    AuthService
 	dlManager      *downloader.Manager
 	gifConv        *gifconv.Converter
 	proxyRouter    *netutil.ProxyRouter
@@ -187,6 +189,15 @@ type App struct {
 	// Top-level navigation & frameless window state.
 	ActiveTab   *ui.Signal[int] // 0 = 链接解析, 1 = 账号抓取, 2 = 下载队列
 	IsMaximized *ui.Signal[bool]
+
+	// One-click X Login Mode state (managed in auth.go).
+	AuthLoggedIn    *ui.Signal[bool]
+	AuthScreenName  *ui.Signal[string]
+	AuthBusy        *ui.Signal[bool]
+	AuthDialogOpen  *ui.Signal[bool]
+	AuthManualOpen  *ui.Signal[bool]
+	AuthCookieInput *ui.Signal[string]
+	AuthErrorText   *ui.Signal[string]
 
 	// Input and link-parsing state.
 	InputText     *ui.Signal[string]
@@ -364,6 +375,7 @@ func New(opts Options) *App {
 	a := &App{
 		resolver:       resolver,
 		accountFetcher: accountFetcher,
+		authService:    opts.AuthService,
 		dlManager:      dlManager,
 		gifConv:        gifConverter,
 		proxyRouter:    proxyRouter,
@@ -375,6 +387,14 @@ func New(opts Options) *App {
 
 		ActiveTab:   ui.NewSignal(TabLinks),
 		IsMaximized: ui.NewSignal(false),
+
+		AuthLoggedIn:    ui.NewSignal(false),
+		AuthScreenName:  ui.NewSignal(saved.AuthScreenName),
+		AuthBusy:        ui.NewSignal(false),
+		AuthDialogOpen:  ui.NewSignal(false),
+		AuthManualOpen:  ui.NewSignal(false),
+		AuthCookieInput: ui.NewSignal(""),
+		AuthErrorText:   ui.NewSignal(""),
 
 		InputText:     ui.NewSignal(""),
 		Parsing:       ui.NewSignal(false),
@@ -477,6 +497,9 @@ func (a *App) Close() {
 	}
 	a.thumbMu.Unlock()
 
+	if a.authService != nil {
+		a.authService.Close()
+	}
 	if a.dlManager != nil {
 		a.dlManager.Close()
 	}
@@ -535,6 +558,7 @@ func (a *App) SaveConfig() {
 		Concurrency:    a.Concurrency.Peek(),
 		ClipboardWatch: a.ClipboardWatch.Peek(),
 		ThemeMode:      a.DarkMode.Peek(),
+		AuthScreenName: a.AuthScreenName.Peek(),
 	}
 	_ = a.cfgStore.Save(cfg)
 }
@@ -606,6 +630,9 @@ func (a *App) ApplyProxySettings() {
 	if err := a.proxyRouter.Configure(mode, rawURL); err != nil {
 		a.ProxyErrorText.Set(err.Error())
 		return
+	}
+	if a.authService != nil {
+		_ = a.authService.SyncProxy()
 	}
 	a.ProxyErrorText.Set("")
 	summary := a.proxyRouter.ActiveSummary("https://api.fxtwitter.com")
@@ -816,6 +843,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 	if a.DefaultGIFMode.Peek() == GIFModeMP4 || !a.GIFReady.Peek() {
 		defaultGIFIdx = 1
 	}
+	useAuthFallback := a.AuthLoggedIn.Peek() && a.authService != nil
 
 	go func() {
 		defer cancel()
@@ -843,6 +871,11 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 				}
 
 				tw, err := a.resolver.ResolveRef(ctx, r)
+				if (err != nil || tw == nil || len(tw.AllMedia(true)) == 0) && useAuthFallback && r.TweetID != "" {
+					if authTw, aerr := a.authService.ResolveTweet(ctx, r); aerr == nil && authTw != nil {
+						tw, err = authTw, nil
+					}
+				}
 				results[idx] = outcome{ref: r, tweet: tw, err: err}
 				n := doneCount.Add(1)
 				c.Post(func() {
