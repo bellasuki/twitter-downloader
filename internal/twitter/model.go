@@ -111,12 +111,18 @@ func (m MediaItem) SelectVariantByMaxHeight(maxHeight int) Variant {
 	return m.Variants[len(m.Variants)-1]
 }
 
-// ResolutionText returns a formatted dimension string such as "1920×1080".
-func (m MediaItem) ResolutionText() string {
-	w, h := m.Width, m.Height
-	if (w == 0 || h == 0) && len(m.Variants) > 0 {
-		w, h = m.Variants[0].Width, m.Variants[0].Height
+// BestDimensions returns the actual pixel dimensions of the highest-quality downloadable variant,
+// falling back to original_info metadata only when variant dimensions are unavailable.
+func (m MediaItem) BestDimensions() (int, int) {
+	if len(m.Variants) > 0 && m.Variants[0].Width > 0 && m.Variants[0].Height > 0 {
+		return m.Variants[0].Width, m.Variants[0].Height
 	}
+	return m.Width, m.Height
+}
+
+// ResolutionText returns a formatted dimension string for the best downloadable quality (e.g. "1920×1080" or "1280×720").
+func (m MediaItem) ResolutionText() string {
+	w, h := m.BestDimensions()
 	if w > 0 && h > 0 {
 		return fmt.Sprintf("%d×%d", w, h)
 	}

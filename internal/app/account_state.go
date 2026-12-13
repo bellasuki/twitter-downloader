@@ -28,6 +28,8 @@ const (
 	SortDuration = "最长时长"
 )
 
+const accountPageSize = 80
+
 // QuickFetchAccount fills the handle input and immediately fetches that account's media.
 func (a *App) QuickFetchAccount(handle string) {
 	a.AccountInput.Set(handle)
@@ -44,12 +46,20 @@ func (a *App) FetchAccount() {
 		showErrorToast(c, "用户名格式无效", err.Error())
 		return
 	}
-	a.fetchAccountPage(c, handle, "")
+	a.fetchAccountPages(c, handle, "", 1)
 }
 
 // LoadMoreAccountMedia fetches the next cursor page for the currently loaded account.
 func (a *App) LoadMoreAccountMedia() {
+	a.LoadMoreAccountPages(1)
+}
+
+// LoadMoreAccountPages fetches up to maxPages consecutive cursor pages for the currently loaded account.
+func (a *App) LoadMoreAccountPages(maxPages int) {
 	c := ui.Current()
+	if maxPages < 1 {
+		maxPages = 1
+	}
 	cursor := strings.TrimSpace(a.AccountCursor.Peek())
 	prof := a.AccountProfile.Peek()
 	if cursor == "" || prof == nil {
@@ -64,12 +74,12 @@ func (a *App) LoadMoreAccountMedia() {
 	if handle == "" {
 		return
 	}
-	a.fetchAccountPage(c, handle, cursor)
+	a.fetchAccountPages(c, handle, cursor, maxPages)
 }
 
-func (a *App) fetchAccountPage(c *ui.Context, handle, cursor string) {
+func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPages int) {
 	seq := a.accountSeq.Add(1)
-	isFirst := cursor == ""
+	isFresh := startCursor == ""
 
 	a.accountMu.Lock()
 	if a.accountStop != nil {
@@ -80,7 +90,7 @@ func (a *App) fetchAccountPage(c *ui.Context, handle, cursor string) {
 	a.accountMu.Unlock()
 
 	a.AccountError.Set("")
-	if isFirst {
+	if isFresh {
 		a.AccountLoading.Set(true)
 	} else {
 		a.AccountMoreBusy.Set(true)
@@ -94,71 +104,106 @@ func (a *App) fetchAccountPage(c *ui.Context, handle, cursor string) {
 
 	go func() {
 		defer cancel()
-		page, err := a.accountFetcher.FetchAccountMedia(ctx, handle, cursor, 24)
-		if ctx.Err() != nil {
-			return
+		cursor := startCursor
+		totalAdded := 0
+		pagesFetched := 0
+		seenKeys := make(map[string]bool)
+		if !isFresh {
+			for _, r := range a.AccountRows.Peek() {
+				seenKeys[r.Key] = true
+			}
 		}
 
-		c.Post(func() {
-			if a.accountSeq.Load() != seq {
+		for pageIdx := 0; pageIdx < maxPages; pageIdx++ {
+			isFirstOfFresh := isFresh && pageIdx == 0
+			page, err := a.accountFetcher.FetchAccountMedia(ctx, handle, cursor, accountPageSize)
+			if ctx.Err() != nil {
 				return
 			}
-			a.AccountLoading.Set(false)
-			a.AccountMoreBusy.Set(false)
-
 			if err != nil {
-				a.AccountError.Set(err.Error())
-				showErrorToast(c, "抓取账号失败", err.Error())
+				c.Post(func() {
+					if a.accountSeq.Load() != seq {
+						return
+					}
+					a.AccountLoading.Set(false)
+					a.AccountMoreBusy.Set(false)
+					if pagesFetched == 0 {
+						a.AccountError.Set(err.Error())
+						showErrorToast(c, "抓取账号失败", err.Error())
+					} else {
+						showToast(c, fmt.Sprintf("已加载 %d 页共新增 %d 个媒体项（后续分页暂不可用）", pagesFetched, totalAdded))
+					}
+				})
 				return
-			}
-
-			if isFirst {
-				a.AccountProfile.Set(page.Profile)
-				a.AccountAvatar.Set(nil)
-				if page.Profile != nil && page.Profile.AvatarURL != "" {
-					a.fetchAccountAvatarAsync(c, seq, page.Profile.AvatarURL)
-				}
-			}
-
-			existing := a.AccountRows.Peek()
-			if isFirst {
-				existing = nil
-			}
-			seen := make(map[string]bool, len(existing))
-			for _, r := range existing {
-				seen[r.Key] = true
 			}
 
 			added := make([]*MediaRow, 0, len(page.Tweets)*2)
 			for _, tw := range page.Tweets {
 				for _, row := range buildMediaRowsForTweet(tw, false, defaultMaxH, defaultGIFIdx, "acc:") {
-					if seen[row.Key] {
+					if seenKeys[row.Key] {
 						continue
 					}
-					seen[row.Key] = true
+					seenKeys[row.Key] = true
 					added = append(added, row)
 				}
 			}
+			totalAdded += len(added)
+			pagesFetched++
+			nextCursor := page.NextCursor
+			hasMore := nextCursor != "" && nextCursor != cursor && len(added) > 0
+			isLast := pageIdx == maxPages-1 || !hasMore
 
-			merged := make([]*MediaRow, 0, len(existing)+len(added))
-			merged = append(merged, existing...)
-			merged = append(merged, added...)
-			a.AccountRows.Set(merged)
-			a.AccountCursor.Set(page.NextCursor)
-			a.AccountSelRev.Update(func(v int) int { return v + 1 })
+			profSnapshot := page.Profile
+			addedSnapshot := added
+			nextCursorSnapshot := nextCursor
+			isLastSnapshot := isLast
+			totalAddedSnapshot := totalAdded
 
-			for _, row := range added {
-				a.fetchThumbnailAsync(c, row)
+			c.Post(func() {
+				if a.accountSeq.Load() != seq {
+					return
+				}
+				if isFirstOfFresh {
+					a.AccountProfile.Set(profSnapshot)
+					a.AccountAvatar.Set(nil)
+					if profSnapshot != nil && profSnapshot.AvatarURL != "" {
+						a.fetchAccountAvatarAsync(c, seq, profSnapshot.AvatarURL)
+					}
+				}
+
+				existing := a.AccountRows.Peek()
+				if isFirstOfFresh {
+					existing = nil
+				}
+				merged := make([]*MediaRow, 0, len(existing)+len(addedSnapshot))
+				merged = append(merged, existing...)
+				merged = append(merged, addedSnapshot...)
+				a.AccountRows.Set(merged)
+				a.AccountCursor.Set(nextCursorSnapshot)
+				a.AccountSelRev.Update(func(v int) int { return v + 1 })
+
+				for _, row := range addedSnapshot {
+					a.fetchThumbnailAsync(c, row)
+				}
+
+				if isLastSnapshot {
+					a.AccountLoading.Set(false)
+					a.AccountMoreBusy.Set(false)
+					if totalAddedSnapshot > 0 {
+						showToast(c, fmt.Sprintf("已抓取 @%s 新增 %d 个媒体项（当前共 %d 项）", handle, totalAddedSnapshot, len(merged)))
+					} else if isFresh {
+						a.AccountError.Set("该账号近期未找到公开的视频、GIF 或图片媒体")
+					} else {
+						showToast(c, "已到达当前可免登录抓取的末尾")
+					}
+				}
+			})
+
+			if isLast {
+				return
 			}
-
-			if len(added) > 0 {
-				showToast(c, fmt.Sprintf("已抓取 @%s 的 %d 个媒体项（共 %d 项）", handle, len(added), len(merged)))
-			} else if isFirst {
-				a.AccountError.Set("该账号近期未找到公开的视频、GIF 或图片媒体")
-			} else {
-				showToast(c, "没有更多媒体内容了")
-			}
-		})
+			cursor = nextCursor
+		}
 	}()
 }
 
@@ -279,10 +324,7 @@ func matchesResolutionFilter(m twitter.MediaItem, resFlt string) bool {
 }
 
 func mediaShortSide(m twitter.MediaItem) int {
-	w, h := m.Width, m.Height
-	if (w == 0 || h == 0) && len(m.Variants) > 0 {
-		w, h = m.Variants[0].Width, m.Variants[0].Height
-	}
+	w, h := m.BestDimensions()
 	if w <= 0 {
 		return h
 	}

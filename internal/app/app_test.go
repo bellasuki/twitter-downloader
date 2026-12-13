@@ -621,6 +621,9 @@ func TestAccountExplorerFilterBatchAndPreview(t *testing.T) {
 
 	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
 		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-account-dark.png"))
+		tt.Scroll(ui.Point{X: 590, Y: 550}, 0, -500)
+		tt.Frame()
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "v2-desktop-account-bottom.png"))
 	}
 
 	// Test cursor pagination ("加载更多").

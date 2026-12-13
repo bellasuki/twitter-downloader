@@ -119,7 +119,7 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorWhite))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.0").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+			ui.Text("v2.0.1").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 		})
 
 		// Primary view navigation pills.

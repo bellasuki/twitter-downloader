@@ -312,9 +312,8 @@ var (
 	)
 
 	styleAccountMediaCard = s.Of(
-		s.Grow(1),
-		s.Basis(320),
-		s.MinWidth(280),
+		s.Width(s.Fill),
+		s.MinWidth(0),
 		s.Padding(11),
 		s.Radius(12),
 		s.Background(colorCard2),

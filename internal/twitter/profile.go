@@ -163,6 +163,8 @@ func (r *Resolver) FetchAccountProfile(ctx context.Context, rawHandle string) (*
 	return convertFxV2Profile(parsed.User), nil
 }
 
+const statusesCursorPrefix = "statuses|"
+
 // FetchAccountMedia fetches one paginated batch of media posts for rawHandle via FxTwitter v2.
 // Pass cursor == "" for the first page; pass page.NextCursor to load older posts.
 func (r *Resolver) FetchAccountMedia(ctx context.Context, rawHandle, cursor string, count int) (*AccountMediaPage, error) {
@@ -170,8 +172,10 @@ func (r *Resolver) FetchAccountMedia(ctx context.Context, rawHandle, cursor stri
 	if err != nil {
 		return nil, err
 	}
-	if count <= 0 || count > 100 {
-		count = 20
+	if count <= 0 {
+		count = 80
+	} else if count > 100 {
+		count = 100
 	}
 
 	var profile *AccountProfile
@@ -185,18 +189,27 @@ func (r *Resolver) FetchAccountMedia(ctx context.Context, rawHandle, cursor stri
 		}
 	}
 
-	page, err := r.fetchFxV2Timeline(ctx, handle, "media", cursor, count)
-	if err != nil {
-		// Fallback to /statuses on first page if /media endpoint fails or is unavailable.
-		if cursor == "" {
-			if fb, fbErr := r.fetchFxV2Timeline(ctx, handle, "statuses", "", count); fbErr == nil {
-				page = fb
-				err = nil
-			}
+	tab := "media"
+	rawCursor := strings.TrimSpace(cursor)
+	if strings.HasPrefix(rawCursor, statusesCursorPrefix) {
+		tab = "statuses"
+		rawCursor = strings.TrimPrefix(rawCursor, statusesCursorPrefix)
+	}
+
+	page, err := r.fetchFxV2TimelineWithRetry(ctx, handle, tab, rawCursor, count)
+	if (err != nil || len(page.Tweets) == 0) && tab == "media" && rawCursor == "" {
+		// Fallback to /statuses on first page if /media fails or yields no posts.
+		if fb, fbErr := r.fetchFxV2TimelineWithRetry(ctx, handle, "statuses", "", count); fbErr == nil && (err != nil || len(fb.Tweets) > 0) {
+			page = fb
+			tab = "statuses"
+			err = nil
 		}
 	}
 	if err != nil {
 		return nil, err
+	}
+	if tab == "statuses" && page.NextCursor != "" {
+		page.NextCursor = statusesCursorPrefix + page.NextCursor
 	}
 
 	if profile == nil && len(page.Tweets) > 0 {
@@ -209,6 +222,15 @@ func (r *Resolver) FetchAccountMedia(ctx context.Context, rawHandle, cursor stri
 	}
 	page.Profile = profile
 	return page, nil
+}
+
+func (r *Resolver) fetchFxV2TimelineWithRetry(ctx context.Context, handle, tab, cursor string, count int) (*AccountMediaPage, error) {
+	page, err := r.fetchFxV2Timeline(ctx, handle, tab, cursor, count)
+	if err == nil || ctx.Err() != nil {
+		return page, err
+	}
+	// Retry once on transient FxTwitter upstream glitches (e.g. rotated guest token 404/500).
+	return r.fetchFxV2Timeline(ctx, handle, tab, cursor, count)
 }
 
 func (r *Resolver) fetchFxV2Timeline(ctx context.Context, handle, tab, cursor string, count int) (*AccountMediaPage, error) {

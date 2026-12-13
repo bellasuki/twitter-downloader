@@ -137,7 +137,7 @@ func (a *App) accountWorkspace(compact bool) {
 							Children(func() { ui.Text("取消全选").Style(s.FontSize(11)) })
 					})
 
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
 						ui.Show(func() bool { return a.AccountCursor.Get() != "" }, func() {
 							ui.ButtonBase().Label("加载更多").Style(styleActionGhost).
 								Disabled(a.AccountMoreBusy).
@@ -150,6 +150,11 @@ func (a *App) accountWorkspace(compact bool) {
 										return "加载更多"
 									})
 								})
+							ui.ButtonBase().Label("多抓 3 页").Style(styleActionGhost).
+								Tooltip("连续自动翻页抓取最多 3 页媒体").
+								Disabled(a.AccountMoreBusy).
+								OnClick(func() { a.LoadMoreAccountPages(3) }).
+								Children(func() { ui.Text("多抓 3 页") })
 						})
 
 						ui.ButtonBase().Label("批量下载已选").Style(styleActionPrimary).
@@ -168,12 +173,70 @@ func (a *App) accountWorkspace(compact bool) {
 				})
 			})
 
+			// Responsive CSS Grid so cards stay uniform width and orphan cards on the last row never stretch.
+			c := ui.Current()
+			gridCols := ui.NewMemo(func() s.TrackList {
+				w := c.Size().Get().Width
+				switch {
+				case w >= 1420:
+					return s.Repeat(4, s.Fr(1))
+				case w >= 980:
+					return s.Repeat(3, s.Fr(1))
+				case w >= 660:
+					return s.Repeat(2, s.Fr(1))
+				default:
+					return s.Repeat(1, s.Fr(1))
+				}
+			})
+
 			// Media card grid / empty state.
 			ui.Show(func() bool { return len(filtered.Get()) > 0 }, func() {
 				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(12), s.Wrap(true), s.Gap(12), s.Align(s.Start)).Children(func() {
-						ui.For(filtered, func(r *MediaRow) string { return r.Key }, func(r *MediaRow) {
-							a.accountMediaCard(r)
+					ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(12)).Children(func() {
+						ui.Box().Style(
+							s.Width(s.Fill),
+							s.Columns(gridCols),
+							s.Gap(12),
+							s.Align(s.Start),
+						).Children(func() {
+							ui.For(filtered, func(r *MediaRow) string { return r.Key }, func(r *MediaRow) {
+								a.accountMediaCard(r)
+							})
+						})
+
+						// Bottom pagination controls right below the last row so users never miss older pages.
+						ui.Show(func() bool { return a.AccountCursor.Get() != "" }, func() {
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(4, 0, 8, 0),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Wrap(true),
+								s.Gap(10),
+							).Children(func() {
+								ui.ButtonBase().Label("加载下一页").Style(styleActionGhost).
+									Disabled(a.AccountMoreBusy).
+									OnClick(a.LoadMoreAccountMedia).
+									Children(func() {
+										ui.Text(func() string {
+											if a.AccountMoreBusy.Get() {
+												return "正在加载下一页…"
+											}
+											return "加载下一页"
+										})
+									})
+								ui.ButtonBase().Label("连续多抓 3 页").Style(styleActionPrimary).
+									Disabled(a.AccountMoreBusy).
+									OnClick(func() { a.LoadMoreAccountPages(3) }).
+									Children(func() {
+										ui.Text(func() string {
+											if a.AccountMoreBusy.Get() {
+												return "正在连续抓取…"
+											}
+											return "连续多抓 3 页"
+										})
+									})
+							})
 						})
 					})
 				})
