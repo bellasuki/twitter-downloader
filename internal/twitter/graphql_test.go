@@ -215,3 +215,143 @@ func TestParseGraphQLProfileStatusUnavailable(t *testing.T) {
 		t.Fatalf("notFound = (%+v, %q, %v), want (nil, NotFound, nil)", prof, reason, err)
 	}
 }
+
+func TestParseGraphQLProfile2026SiblingsAndNonDestructiveMerge(t *testing.T) {
+	fullRaw := []byte(`{
+		"data": {
+			"user": {
+				"result": {
+					"__typename": "User",
+					"rest_id": "998877",
+					"core": {"name": "林希威", "screen_name": "linsivvi303"},
+					"avatar": {"image_url": "https://pbs.twimg.com/profile_images/9/a_normal.jpg"},
+					"banner": {"image_url": "https://pbs.twimg.com/profile_banners/9/1"},
+					"profile_bio": {"description": "商业摄影师，希威社创始人"},
+					"verification": {"verified": true, "verified_type": "Blue"},
+					"relationship_counts": {"followers": 497000, "following": 9},
+					"profile_counts": {"media_count": 1904}
+				}
+			}
+		}
+	}`)
+	full, err := ParseGraphQLProfile(fullRaw)
+	if err != nil {
+		t.Fatalf("ParseGraphQLProfile failed: %v", err)
+	}
+	if full.Description != "商业摄影师，希威社创始人" || full.Followers != 497000 || full.MediaCount != 1904 || !full.Verified || full.BannerURL == "" {
+		t.Fatalf("unexpected 2026 profile: %+v", full)
+	}
+
+	// Merging a slim User stub (missing bio/followers/media_count) must NEVER wipe richer fields.
+	slim := &AccountProfile{
+		Name:       "林希威",
+		ScreenName: "linsivvi303",
+		Verified:   true,
+	}
+	merged := MergeAccountProfile(full, slim)
+	if merged.Description != "商业摄影师，希威社创始人" || merged.Followers != 497000 || merged.MediaCount != 1904 {
+		t.Fatalf("slim stub overwrote richer profile fields: %+v", merged)
+	}
+}
+
+func TestParseGraphQLUserVideosFeedAndSkipPromoted(t *testing.T) {
+	// Simulates X's 2026 "视频 ⌄" tab feed (direct tweet-* entries + promoted-tweet ad).
+	raw := []byte(`{
+		"data": {
+			"user": {
+				"result": {
+					"timeline": {
+						"timeline": {
+							"instructions": [
+								{
+									"type": "TimelineAddEntries",
+									"entries": [
+										{
+											"entryId": "promoted-tweet-99999",
+											"content": {
+												"itemContent": {
+													"tweet_results": {
+														"result": {
+															"__typename": "Tweet",
+															"rest_id": "99999",
+															"legacy": {
+																"full_text": "Sponsored ad video",
+																"extended_entities": {
+																	"media": [{
+																		"id_str": "ad1",
+																		"type": "video",
+																		"media_url_https": "https://pbs.twimg.com/ad.jpg",
+																		"video_info": {"variants": [{"bitrate": 1000000, "content_type": "video/mp4", "url": "https://video.twimg.com/ad.mp4"}]}
+																	}]
+																}
+															}
+														}
+													}
+												}
+											}
+										},
+										{
+											"entryId": "tweet-3001",
+											"content": {
+												"itemContent": {
+													"tweet_results": {
+														"result": {
+															"__typename": "Tweet",
+															"rest_id": "3001",
+															"core": {
+																"user_results": {
+																	"result": {
+																		"__typename": "User",
+																		"core": {"name": "林希威", "screen_name": "linsivvi303"}
+																	}
+																}
+															},
+															"legacy": {
+																"full_text": "新模点点样片花絮SBS",
+																"favorite_count": 3200,
+																"extended_entities": {
+																	"media": [{
+																		"id_str": "m3001",
+																		"type": "video",
+																		"media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/3001/img.jpg",
+																		"original_info": {"width": 1080, "height": 1920},
+																		"video_info": {
+																			"duration_millis": 16000,
+																			"variants": [
+																				{"bitrate": 2176000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/3001/pu/vid/avc1/720x1280/hd.mp4"},
+																				{"bitrate": 9500000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/3001/pu/vid/avc1/1080x1920/fhd.mp4"}
+																			]
+																		}
+																	}]
+																}
+															}
+														}
+													}
+												}
+											}
+										},
+										{
+											"entryId": "cursor-bottom-99",
+											"content": {"cursorType": "Bottom", "value": "VIDEOS_NEXT_CURSOR"}
+										}
+									]
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	}`)
+
+	tweets, cursor, _, err := ParseGraphQLTimeline(raw, false)
+	if err != nil {
+		t.Fatalf("ParseGraphQLTimeline failed: %v", err)
+	}
+	if cursor != "VIDEOS_NEXT_CURSOR" {
+		t.Fatalf("cursor = %q, want VIDEOS_NEXT_CURSOR", cursor)
+	}
+	if len(tweets) != 1 || tweets[0].ID != "3001" {
+		t.Fatalf("expected only real video tweet 3001 (skipping promoted ad), got %+v", tweets)
+	}
+}

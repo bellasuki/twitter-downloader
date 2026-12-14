@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -842,6 +843,10 @@ func (a *App) DismissParseFailure(id string) {
 	a.ParseFailures.Set(out)
 }
 
+type shortURLExpander interface {
+	ExpandShortURL(ctx context.Context, shortURL string) (twitter.TweetRef, error)
+}
+
 func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 	seq := a.parseSeq.Add(1)
 
@@ -861,7 +866,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 	if a.DefaultGIFMode.Peek() == GIFModeMP4 || !a.GIFReady.Peek() {
 		defaultGIFIdx = 1
 	}
-	useAuthFallback := a.AuthLoggedIn.Peek() && a.authService != nil
+	loggedIn := a.AuthLoggedIn.Peek()
 
 	go func() {
 		defer cancel()
@@ -875,6 +880,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 		sem := make(chan struct{}, 4)
 		var wg sync.WaitGroup
 		var doneCount atomic.Int32
+		var authExpired atomic.Bool
 
 		for i, ref := range refs {
 			wg.Add(1)
@@ -888,11 +894,36 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 					return
 				}
 
-				tw, err := a.resolver.ResolveRef(ctx, r)
-				if (err != nil || tw == nil || len(tw.AllMedia(true)) == 0) && useAuthFallback && r.TweetID != "" {
-					if authTw, aerr := a.authService.ResolveTweet(ctx, r); aerr == nil && authTw != nil {
-						tw, err = authTw, nil
+				var (
+					tw  *twitter.Tweet
+					err error
+				)
+				if loggedIn {
+					if a.authService == nil {
+						err = fmt.Errorf("当前环境未初始化 X 登录态解析服务，请重启应用或退出登录后重试")
+					} else {
+						targetRef := r
+						if targetRef.TweetID == "" && targetRef.ShortURL != "" {
+							if exp, ok := a.resolver.(shortURLExpander); ok {
+								expanded, expErr := exp.ExpandShortURL(ctx, targetRef.ShortURL)
+								if expErr != nil {
+									err = fmt.Errorf("展开短链接失败 (%s): %w", targetRef.ShortURL, expErr)
+								} else {
+									targetRef = expanded
+								}
+							} else {
+								err = fmt.Errorf("无法展开短链接 %s（请粘贴完整 x.com 推文链接）", targetRef.ShortURL)
+							}
+						}
+						if err == nil {
+							tw, err = a.authService.ResolveTweet(ctx, targetRef)
+							if errors.Is(err, ErrAuthExpired) {
+								authExpired.Store(true)
+							}
+						}
 					}
+				} else {
+					tw, err = a.resolver.ResolveRef(ctx, r)
 				}
 				results[idx] = outcome{ref: r, tweet: tw, err: err}
 				n := doneCount.Add(1)
@@ -915,6 +946,13 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 			}
 			a.Parsing.Set(false)
 			a.ParseProgress.Set("")
+
+			if authExpired.Load() {
+				a.AuthLoggedIn.Set(false)
+				a.AuthScreenName.Set("")
+				a.SaveConfig()
+				showErrorToast(c, "X 登录已过期", "请点击顶部「登录 X」一键重新登录")
+			}
 
 			existing := a.Tweets.Peek()
 			byID := make(map[string]bool, len(existing))
@@ -974,9 +1012,13 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 
 			if len(addedTweets) > 0 {
 				showToast(c, fmt.Sprintf("成功解析 %d 条推文，共发现 %d 个媒体项", len(addedTweets), mediaCount))
-			} else if len(newFailures) > 0 {
-				showErrorToast(c, "解析未获取到可下载媒体", "如遇网络超时，请点击顶部「设置」检查系统或自定义代理")
-			} else {
+			} else if len(newFailures) > 0 && !authExpired.Load() {
+				if loggedIn {
+					showErrorToast(c, "登录态解析未获取到可下载媒体", newFailures[len(newFailures)-1].Message)
+				} else {
+					showErrorToast(c, "解析未获取到可下载媒体", "如遇网络超时，请点击顶部「设置」检查系统或自定义代理")
+				}
+			} else if !authExpired.Load() {
 				showToast(c, "这些推文已在解析列表中")
 			}
 		})

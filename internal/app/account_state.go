@@ -81,7 +81,7 @@ func (a *App) LoadMoreAccountPages(maxPages int) {
 func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPages int) {
 	seq := a.accountSeq.Add(1)
 	isFresh := startCursor == ""
-	useAuth := a.AuthLoggedIn.Peek() && a.authService != nil && (isFresh || strings.HasPrefix(startCursor, "wv|"))
+	loggedIn := a.AuthLoggedIn.Peek()
 
 	a.accountMu.Lock()
 	if a.accountStop != nil {
@@ -117,7 +117,6 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 		totalAdded := 0
 		pagesFetched := 0
 		consecutiveEmpty := 0
-		fellBackToGuest := false
 
 		for pageIdx := 0; pageIdx < maxPages; pageIdx++ {
 			isFirstOfFresh := isFresh && pageIdx == 0
@@ -125,29 +124,30 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 				page *twitter.AccountMediaPage
 				err  error
 			)
-			if useAuth {
-				page, err = a.authService.FetchAccountMedia(ctx, handle, cursor, accountPageSize)
-				if errors.Is(err, ErrAuthExpired) {
-					c.Post(func() {
-						if a.accountSeq.Load() != seq {
-							return
-						}
-						a.AuthLoggedIn.Set(false)
-						a.AuthScreenName.Set("")
-						a.SaveConfig()
-						a.AccountLoading.Set(false)
-						a.AccountMoreBusy.Set(false)
-						a.AccountError.Set(ErrAuthExpired.Error())
-						showErrorToast(c, "X 登录已过期", "请点击顶部「登录 X」一键重新登录")
-					})
-					return
-				}
-				if err != nil && isFirstOfFresh && a.accountFetcher != nil {
-					if fb, fbErr := a.accountFetcher.FetchAccountMedia(ctx, handle, "", accountPageSize); fbErr == nil {
-						page = fb
-						err = nil
-						useAuth = false
-						fellBackToGuest = true
+			if loggedIn {
+				if a.authService == nil {
+					err = fmt.Errorf("当前环境未初始化 X 登录态抓取服务，请重启应用或退出登录后重试")
+				} else {
+					authCursor := cursor
+					if authCursor != "" && !strings.HasPrefix(authCursor, "wv|") {
+						// User logged in after an earlier guest scrape: switch strictly to authenticated page 1.
+						authCursor = ""
+					}
+					page, err = a.authService.FetchAccountMedia(ctx, handle, authCursor, accountPageSize)
+					if errors.Is(err, ErrAuthExpired) {
+						c.Post(func() {
+							if a.accountSeq.Load() != seq {
+								return
+							}
+							a.AuthLoggedIn.Set(false)
+							a.AuthScreenName.Set("")
+							a.SaveConfig()
+							a.AccountLoading.Set(false)
+							a.AccountMoreBusy.Set(false)
+							a.AccountError.Set(ErrAuthExpired.Error())
+							showErrorToast(c, "X 登录已过期", "请点击顶部「登录 X」一键重新登录")
+						})
+						return
 					}
 				}
 			} else {
@@ -208,8 +208,7 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 			nextCursorSnapshot := nextCursor
 			isLastSnapshot := isLast
 			totalAddedSnapshot := totalAdded
-			usedAuthSnapshot := useAuth
-			fellBackSnapshot := fellBackToGuest
+			usedAuthSnapshot := loggedIn
 
 			c.Post(func() {
 				if a.accountSeq.Load() != seq {
@@ -244,10 +243,10 @@ func (a *App) fetchAccountPages(c *ui.Context, handle, startCursor string, maxPa
 					a.AccountLoading.Set(false)
 					a.AccountMoreBusy.Set(false)
 					switch {
-					case totalAddedSnapshot > 0 && fellBackSnapshot:
-						showToast(c, fmt.Sprintf("登录态抓取超时，已暂用免登录模式抓取 %d 项（可重试抓取以恢复登录态）", totalAddedSnapshot))
 					case totalAddedSnapshot > 0:
 						showToast(c, fmt.Sprintf("已抓取 @%s 新增 %d 个媒体项（当前共 %d 项）", handle, totalAddedSnapshot, len(merged)))
+					case isFresh && usedAuthSnapshot:
+						a.AccountError.Set("当前登录态未获取到该账号的视频、GIF 或图片媒体（可点右侧「打开此 X 页面查看」确认）")
 					case isFresh:
 						a.AccountError.Set("该账号近期未找到公开的视频、GIF 或图片媒体")
 					case usedAuthSnapshot && nextCursorSnapshot == "":

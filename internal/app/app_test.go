@@ -30,9 +30,11 @@ import (
 
 type mockResolver struct {
 	tweets map[string]*twitter.Tweet
+	calls  atomic.Int64
 }
 
 func (m *mockResolver) ResolveRef(_ context.Context, ref twitter.TweetRef) (*twitter.Tweet, error) {
+	m.calls.Add(1)
 	if tw, ok := m.tweets[ref.TweetID]; ok {
 		return tw, nil
 	}
@@ -41,9 +43,11 @@ func (m *mockResolver) ResolveRef(_ context.Context, ref twitter.TweetRef) (*twi
 
 type mockAccountFetcher struct {
 	pages map[string]*twitter.AccountMediaPage
+	calls atomic.Int64
 }
 
 func (m *mockAccountFetcher) FetchAccountMedia(_ context.Context, handle, cursor string, _ int) (*twitter.AccountMediaPage, error) {
+	m.calls.Add(1)
 	key := strings.ToLower(handle) + "|" + cursor
 	if page, ok := m.pages[key]; ok {
 		return page, nil
@@ -722,6 +726,7 @@ type mockAuthService struct {
 	pages       map[string]*twitter.AccountMediaPage
 	pageErrs    map[string]error
 	authTweet   *twitter.Tweet
+	tweetErr    error
 }
 
 func (m *mockAuthService) Available() bool { return m.available }
@@ -777,6 +782,9 @@ func (m *mockAuthService) FetchAccountMedia(_ context.Context, _, cursor string,
 func (m *mockAuthService) ResolveTweet(_ context.Context, _ twitter.TweetRef) (*twitter.Tweet, error) {
 	if !m.loggedIn {
 		return nil, ErrAuthExpired
+	}
+	if m.tweetErr != nil {
+		return nil, m.tweetErr
 	}
 	return m.authTweet, nil
 }
@@ -845,9 +853,12 @@ func TestOneClickLoginModeFlow(t *testing.T) {
 		},
 	}
 
+	guestResolver := &mockResolver{tweets: map[string]*twitter.Tweet{}}
+	guestFetcher := &mockAccountFetcher{pages: map[string]*twitter.AccountMediaPage{}}
+
 	application := New(Options{
-		Resolver:       &mockResolver{tweets: map[string]*twitter.Tweet{}},
-		AccountFetcher: &mockAccountFetcher{pages: map[string]*twitter.AccountMediaPage{}},
+		Resolver:       guestResolver,
+		AccountFetcher: guestFetcher,
 		AuthService:    authSvc,
 		OutputDir:      t.TempDir(),
 		LoadThumbnail: func(_ context.Context, _ string) (ui.ImageSource, error) {
@@ -879,7 +890,7 @@ func TestOneClickLoginModeFlow(t *testing.T) {
 		t.Fatalf("expected 1-click login to complete and show @bella_x; openCalls=%d texts=%q", authSvc.openCalls, tt.Texts())
 	}
 
-	// 2. Link parser automatically falls back to authenticated ResolveTweet for protected/NSFW links.
+	// 2. Link parser strictly routes through authenticated ResolveTweet (zero guest resolver calls).
 	application.InputText.Set("https://x.com/priv/status/2132110005495316753")
 	tt.Frame()
 	if err := tt.Click("解析链接"); err != nil {
@@ -891,8 +902,11 @@ func TestOneClickLoginModeFlow(t *testing.T) {
 	if !tt.HasText("X 登录态") {
 		t.Fatalf("expected authenticated tweet source pill, got %q", tt.Texts())
 	}
+	if guestResolver.calls.Load() != 0 {
+		t.Fatalf("logged-in link parsing must never call guest resolver; got %d calls", guestResolver.calls.Load())
+	}
 
-	// 3. Account Explorer routes through AuthService and unlocks sensitive account media.
+	// 3. Account Explorer strictly routes through AuthService (zero guest fetcher calls).
 	if err := tt.Click("账号抓取"); err != nil {
 		t.Fatal(err)
 	}
@@ -905,8 +919,11 @@ func TestOneClickLoginModeFlow(t *testing.T) {
 	pumpUntil(t, tt, 3*time.Second, func() bool {
 		return !application.AccountLoading.Peek() && len(application.AccountRows.Peek()) == 1
 	})
-	if !tt.HasText("登录模式已开启") || !tt.HasText("Sensitive Creator") {
+	if !tt.HasText("已强制使用登录态抓取") || !tt.HasText("Sensitive Creator") {
 		t.Fatalf("expected logged-in account explorer results, got %q", tt.Texts())
+	}
+	if guestFetcher.calls.Load() != 0 {
+		t.Fatalf("logged-in account scraping must never call guest fetcher; got %d calls", guestFetcher.calls.Load())
 	}
 	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
 		saveScreenshot(t, tt, filepath.Join(dumpDir, "v21-desktop-account-logged-in.png"))
@@ -1488,6 +1505,121 @@ func TestLoggedInAccountPaginationEndAndRateLimit(t *testing.T) {
 	}
 	if authSvc.openedURL != "https://x.com/Anaimiya/media" {
 		t.Fatalf("expected OpenBrowserURL to receive https://x.com/Anaimiya/media, got %q", authSvc.openedURL)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects detected: %v", se)
+	}
+}
+
+func TestLoggedInStrictModeNeverFallsBackToGuest(t *testing.T) {
+	// Populate BOTH guest mocks with valid data so any accidental fallback would silently succeed!
+	guestResolver := &mockResolver{
+		tweets: map[string]*twitter.Tweet{
+			"2132110005495316753": {
+				ID:     "2132110005495316753",
+				Source: "FxTwitter",
+				Author: twitter.Author{Name: "Guest", ScreenName: "guest"},
+				Media: []twitter.MediaItem{
+					{
+						ID:           "gm1",
+						TweetID:      "2132110005495316753",
+						AuthorHandle: "guest",
+						Index:        1,
+						Type:         twitter.MediaVideo,
+						Variants:     []twitter.Variant{{URL: "https://video.twimg.com/guest.mp4", Container: "mp4", Label: "720p"}},
+					},
+				},
+			},
+		},
+	}
+	guestFetcher := &mockAccountFetcher{
+		pages: map[string]*twitter.AccountMediaPage{
+			"linsivvi303|": {
+				Profile: &twitter.AccountProfile{Name: "GuestStub", ScreenName: "linsivvi303"},
+				Tweets:  nil,
+			},
+		},
+	}
+
+	authSvc := &mockAuthService{
+		available:  true,
+		loggedIn:   true,
+		screenName: "clearlo",
+		pageErrs: map[string]error{
+			"": errors.New("等待 X 返回 @linsivvi303 媒体超时（测试登录态直出错误）"),
+		},
+		tweetErr: errors.New("登录态解析推文超时（测试直出错误）"),
+	}
+
+	application := New(Options{
+		Resolver:       guestResolver,
+		AccountFetcher: guestFetcher,
+		AuthService:    authSvc,
+		OutputDir:      t.TempDir(),
+		Platform:       PlatformHooks{CustomChrome: true, SupportsFolder: true},
+	})
+	application.AuthLoggedIn.Set(true)
+	application.AuthScreenName.Set("clearlo")
+
+	tt := ui.NewTester(application.View, 1180, 780)
+	defer tt.Close()
+
+	// 1. Account Explorer error while logged in must surface the real auth error directly and NEVER fall back to guestFetcher.
+	if err := tt.Click("账号抓取"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	application.AccountInput.Set("https://x.com/linsivvi303")
+	tt.Frame()
+	if err := tt.Click("抓取媒体"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.AccountLoading.Peek() && application.AccountError.Peek() != ""
+	})
+	if guestFetcher.calls.Load() != 0 {
+		t.Fatalf("expected 0 guest AccountFetcher calls while logged in, got %d", guestFetcher.calls.Load())
+	}
+	if !strings.Contains(application.AccountError.Peek(), "测试登录态直出错误") {
+		t.Fatalf("expected real auth error surfaced directly, got %q", application.AccountError.Peek())
+	}
+
+	// 2. Link Parser while logged in must call AuthService.ResolveTweet strictly and NEVER call guestResolver.
+	if err := tt.Click("链接解析"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	application.InputText.Set("https://x.com/servasyy_ai/status/2132110005495316753")
+	tt.Frame()
+	if err := tt.Click("解析链接"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.Parsing.Peek() && len(application.ParseFailures.Peek()) == 1
+	})
+	if guestResolver.calls.Load() != 0 {
+		t.Fatalf("expected 0 guest Resolver calls while logged in, got %d", guestResolver.calls.Load())
+	}
+	if !strings.Contains(application.ParseFailures.Peek()[0].Message, "测试直出错误") {
+		t.Fatalf("expected real auth tweet error surfaced directly, got %q", application.ParseFailures.Peek()[0].Message)
+	}
+
+	// 3. ErrAuthExpired during link parsing must clear logged-in state cleanly.
+	authSvc.tweetErr = ErrAuthExpired
+	application.InputText.Set("https://x.com/servasyy_ai/status/2132110005495316753")
+	tt.Frame()
+	if err := tt.Click("解析链接"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.Parsing.Peek() && !application.AuthLoggedIn.Peek()
+	})
+	if guestResolver.calls.Load() != 0 {
+		t.Fatalf("expected 0 guest Resolver calls even on ErrAuthExpired, got %d", guestResolver.calls.Load())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

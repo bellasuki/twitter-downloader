@@ -138,6 +138,11 @@ func (r *Resolver) ResolveRef(ctx context.Context, ref TweetRef) (*Tweet, error)
 	return nil, fmt.Errorf("所有解析源均失败：%s", strings.Join(errs, "；"))
 }
 
+// ExpandShortURL resolves a t.co shortlink redirect into a TweetRef without invoking guest tweet APIs.
+func (r *Resolver) ExpandShortURL(ctx context.Context, shortURL string) (TweetRef, error) {
+	return r.expandShortURL(ctx, shortURL)
+}
+
 // expandShortURL follows redirects from a t.co shortlink until a supported Twitter/X status URL is reached.
 func (r *Resolver) expandShortURL(ctx context.Context, shortURL string) (TweetRef, error) {
 	client := *r.httpClient

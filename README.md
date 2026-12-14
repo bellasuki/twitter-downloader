@@ -88,7 +88,7 @@ twitter-downloader/
 ├── platform_desktop.go           # Windows frameless chrome, single-instance, clipboard watcher, dialogs
 ├── xsession_desktop.go           # Native WebView2 X login session, GraphQL capture, pagination & diagnostics
 ├── platform_mobile.go            # Mobile platform hooks (Android/iOS share & storage)
-├── mygo.json                     # MyGo application manifest (v2.1.3)
+├── mygo.json                     # MyGo application manifest (v2.1.4)
 └── internal/
     ├── netutil/                  # Dynamic proxy router (WinHTTP system / custom HTTP & SOCKS5 / direct + CONNECT bridge)
     ├── config/                   # Atomic JSON settings persistence

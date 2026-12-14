@@ -120,7 +120,7 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorWhite))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.1.3").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+			ui.Text("v2.1.4").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 		})
 
 		// Primary view navigation pills.
@@ -157,7 +157,7 @@ func (a *App) customTitleBar() {
 				).
 				Tooltip(func() string {
 					if a.AuthLoggedIn.Get() {
-						return "已登录 X 账号：支持抓取敏感账号与完整历史媒体（点击管理或退出）"
+						return "已登录 X 账号：已强制使用登录态抓取敏感账号与完整历史（点击管理或退出）"
 					}
 					return "一键弹出 X 登录窗口，登录完成后自动同步并关闭（免复制 Cookie）"
 				}).

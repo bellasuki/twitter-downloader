@@ -29,7 +29,7 @@ func TestMainAppViewAndMenu(t *testing.T) {
 	tt := ui.NewTester(application.View, 1180, 780)
 	defer tt.Close()
 
-	for _, want := range []string{"XFlow", "v2.1.3", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
+	for _, want := range []string{"XFlow", "v2.1.4", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected %q in view, got texts: %q", want, tt.Texts())
 		}
@@ -93,5 +93,23 @@ func TestFormatFirstPageFailureAndAuthURL(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "UserByScreenName") {
 		t.Fatalf("expected seenOps diagnostic hint, got: %v", err)
+	}
+}
+
+func TestProfileAndDocTargetMatching(t *testing.T) {
+	if docURLMatchesTarget("about:blank", "linsivvi303") {
+		t.Error("about:blank should not match target doc URL")
+	}
+	if !docURLMatchesTarget("https://x.com/linsivvi303/media", "linsivvi303") {
+		t.Error("expected /linsivvi303/media to match")
+	}
+	if !docURLMatchesTarget("https://x.com/linsivvi303", "id:123456") {
+		t.Error("expected id: handle to match committed x.com URL")
+	}
+	if !urlTargetsHandle("https://x.com/i/api/graphql/abc/UserByScreenName?variables=%7B%22screen_name%22%3A%22linsivvi303%22%7D", "linsivvi303") {
+		t.Error("expected URL-encoded screen_name query to match target handle")
+	}
+	if urlTargetsHandle("https://x.com/i/api/graphql/abc/UserByScreenName?variables=%7B%22screen_name%22%3A%22other_user%22%7D", "linsivvi303") {
+		t.Error("unrelated UserByScreenName URL should not match target handle")
 	}
 }

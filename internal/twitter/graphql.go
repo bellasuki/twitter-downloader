@@ -94,15 +94,23 @@ func ParseGraphQLTimeline(body []byte, includeNonMedia bool) (tweets []*Tweet, b
 	walk = func(node any) {
 		switch v := node.(type) {
 		case map[string]any:
+			// Skip promoted ad entries so ads on profile feeds never pollute account media.
+			if eid := strings.ToLower(asString(v["entryId"])); strings.HasPrefix(eid, "promoted-") || strings.HasPrefix(eid, "promotedtweet") {
+				return
+			}
+
 			// Capture bottom cursor from timeline entries.
 			if c := extractBottomCursor(v); c != "" && bottomCursor == "" {
 				bottomCursor = c
 			}
 
-			// Capture top-level user object if present (e.g. UserByScreenName combined response).
-			if tn, _ := v["__typename"].(string); tn == "User" && profile == nil {
+			// Capture top-level user object if present (e.g. UserByScreenName combined response),
+			// merging non-destructively so a slim user stub never wipes out richer profile fields.
+			if tn, _ := v["__typename"].(string); tn == "User" {
 				if p := parseGraphQLUserObject(v); p != nil && p.ScreenName != "" {
-					profile = p
+					if profile == nil || strings.EqualFold(profile.ScreenName, p.ScreenName) {
+						profile = MergeAccountProfile(profile, p)
+					}
 				}
 			}
 
@@ -142,6 +150,52 @@ func ParseGraphQLTimeline(body []byte, includeNonMedia bool) (tweets []*Tweet, b
 
 	walk(root)
 	return tweets, bottomCursor, profile, nil
+}
+
+// MergeAccountProfile combines two AccountProfile records non-destructively so a slim
+// GraphQL user stub (missing bio/followers/media_count) never overwrites richer metadata.
+func MergeAccountProfile(base, incoming *AccountProfile) *AccountProfile {
+	if incoming == nil {
+		return base
+	}
+	if base == nil {
+		cp := *incoming
+		return &cp
+	}
+	out := *base
+	if out.ID == "" {
+		out.ID = incoming.ID
+	}
+	if out.Name == "" {
+		out.Name = incoming.Name
+	}
+	if out.ScreenName == "" {
+		out.ScreenName = incoming.ScreenName
+	}
+	if out.AvatarURL == "" {
+		out.AvatarURL = incoming.AvatarURL
+	}
+	if out.BannerURL == "" {
+		out.BannerURL = incoming.BannerURL
+	}
+	if out.Description == "" {
+		out.Description = incoming.Description
+	}
+	if incoming.Followers > out.Followers {
+		out.Followers = incoming.Followers
+	}
+	if incoming.Following > out.Following {
+		out.Following = incoming.Following
+	}
+	if incoming.MediaCount > out.MediaCount {
+		out.MediaCount = incoming.MediaCount
+	}
+	if incoming.Statuses > out.Statuses {
+		out.Statuses = incoming.Statuses
+	}
+	out.Verified = out.Verified || incoming.Verified
+	out.Protected = out.Protected || incoming.Protected
+	return &out
 }
 
 // ParseGraphQLViewerScreenName extracts the logged-in user's screen_name from X's
@@ -226,24 +280,56 @@ func parseGraphQLUserObject(u map[string]any) *AccountProfile {
 	leg, _ := u["legacy"].(map[string]any)
 	core, _ := u["core"].(map[string]any)
 	avatarObj, _ := u["avatar"].(map[string]any)
+	bannerObj, _ := u["banner"].(map[string]any)
+	bioObj, _ := u["profile_bio"].(map[string]any)
+	verObj, _ := u["verification"].(map[string]any)
 	privacyObj, _ := u["privacy"].(map[string]any)
+	relCounts, _ := u["relationship_counts"].(map[string]any)
+	profCounts, _ := u["profile_counts"].(map[string]any)
+	countsObj, _ := u["counts"].(map[string]any)
 
 	id := asString(u["rest_id"])
 	if id == "" {
 		id = asString(u["id_str"])
 	}
-	name := firstNonEmpty(asString(core["name"]), asString(leg["name"]))
-	screenName := firstNonEmpty(asString(core["screen_name"]), asString(leg["screen_name"]))
+	name := firstNonEmpty(asString(core["name"]), asString(leg["name"]), asString(u["name"]))
+	screenName := firstNonEmpty(asString(core["screen_name"]), asString(leg["screen_name"]), asString(u["screen_name"]))
 	avatarURL := firstNonEmpty(asString(avatarObj["image_url"]), asString(leg["profile_image_url_https"]))
-	bannerURL := asString(leg["profile_banner_url"])
-	desc := strings.TrimSpace(asString(leg["description"]))
+	bannerURL := firstNonEmpty(asString(bannerObj["image_url"]), asString(bannerObj["profile_banner_url"]), asString(leg["profile_banner_url"]))
+	desc := firstNonEmpty(asString(bioObj["description"]), asString(leg["description"]), asString(u["description"]))
 
-	followers := asInt64(leg["followers_count"])
-	following := asInt64(leg["friends_count"])
-	mediaCount := asInt64(leg["media_count"])
-	statuses := asInt64(leg["statuses_count"])
+	followers := firstPositiveInt64(
+		asInt64(leg["followers_count"]),
+		asInt64(relCounts["followers"]),
+		asInt64(relCounts["followers_count"]),
+		asInt64(profCounts["followers_count"]),
+		asInt64(countsObj["followers_count"]),
+		asInt64(u["followers_count"]),
+	)
+	following := firstPositiveInt64(
+		asInt64(leg["friends_count"]),
+		asInt64(leg["following_count"]),
+		asInt64(relCounts["following"]),
+		asInt64(relCounts["following_count"]),
+		asInt64(profCounts["following_count"]),
+		asInt64(countsObj["friends_count"]),
+		asInt64(u["friends_count"]),
+	)
+	mediaCount := firstPositiveInt64(
+		asInt64(leg["media_count"]),
+		asInt64(leg["media_tweets_count"]),
+		asInt64(profCounts["media_count"]),
+		asInt64(countsObj["media_count"]),
+		asInt64(u["media_count"]),
+	)
+	statuses := firstPositiveInt64(
+		asInt64(leg["statuses_count"]),
+		asInt64(profCounts["statuses_count"]),
+		asInt64(countsObj["statuses_count"]),
+		asInt64(u["statuses_count"]),
+	)
 
-	verified := asBool(u["is_blue_verified"]) || asBool(leg["verified"])
+	verified := asBool(u["is_blue_verified"]) || asBool(verObj["verified"]) || asString(verObj["verified_type"]) != "" || asBool(leg["verified"])
 	protected := asBool(privacyObj["protected"]) || asBool(leg["protected"])
 
 	return &AccountProfile{
@@ -260,6 +346,15 @@ func parseGraphQLUserObject(u map[string]any) *AccountProfile {
 		Verified:    verified,
 		Protected:   protected,
 	}
+}
+
+func firstPositiveInt64(vals ...int64) int64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func unwrapGraphQLTweetObject(m map[string]any) map[string]any {

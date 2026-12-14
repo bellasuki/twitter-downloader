@@ -88,7 +88,7 @@ func (a *App) accountWorkspace(compact bool) {
 					ui.Show(a.AuthLoggedIn, func() {
 						ui.Row().Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg), s.Align(s.Center), s.Gap(4)).Children(func() {
 							ui.Icon(iconShieldCheck).Style(s.Width(12), s.Height(12))
-							ui.Text("登录模式已开启 · 可抓敏感账号与完整历史")
+							ui.Text("登录模式已开启 · 已强制使用登录态抓取")
 						})
 					}, func() {
 						ui.ButtonBase().Label("受限账号抓不全？一键登录 X").Style(styleChipBtn, s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg)).

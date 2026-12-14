@@ -27,31 +27,44 @@ const xSessionName = "x-auth"
 const xPreloadJS = `(function() {
   if (window.__xflow) return;
   const state = {
+    docID: Math.random().toString(36).slice(2) + '_' + Date.now(),
     seq: 0,
     events: [],
     seenOps: [],
     me: "",
   };
 
-  function rememberOp(url) {
+  function extractOp(url) {
     try {
       const m = url.match(/\/graphql\/[^/]+\/([^/?#]+)/i);
-      if (m && m[1] && !state.seenOps.includes(m[1])) {
-        state.seenOps.push(m[1]);
-        if (state.seenOps.length > 16) state.seenOps.shift();
-      }
-    } catch (_) {}
+      return m && m[1] ? m[1] : '';
+    } catch (_) {
+      return '';
+    }
   }
+
+  function rememberOp(op) {
+    if (!op) return;
+    if (!state.seenOps.includes(op)) {
+      state.seenOps.push(op);
+      if (state.seenOps.length > 20) state.seenOps.shift();
+    }
+  }
+
+  const ignoredOpsRe = /^(HomeTimeline|HomeLatestTimeline|Explore|Trends|Sidebar|WhoToFollow|ConnectTab|Recommended|Notifications|Inbox|DM|AudioSpace|List|Community|Bookmark|Settings|Subscriptions|Grok|Create|Delete|Favorite|Retweet|Unretweet|Follow|Unfollow|Block|Mute|Report|AboutAccount|UserBusinessProfile|Followers|Following|BlueVerifiedFollowers|VerifiedFollowers|Subscribers|Likes|Favoriters|Retweeters|SearchTypeahead|DataSaver|PinnedTimelines|FetchDraft|FetchScheduled|Onboarding|Auth|Consent|Privacy|Safety|Device|Push|Badge|Unread|Job|Commerce|Shopping|LiveEvent|Broadcast|Topic|Place|Geo|Curated|Moment|Poll|Card|AltText|Translate|Birdwatch|CommunityNote|Premium|SuperFollow|TipJar|Affiliate)/i;
 
   function classify(url) {
     if (!url || typeof url !== 'string') return '';
     if (url.includes('/graphql/')) {
-      rememberOp(url);
-      if (url.includes('/UserMedia')) return 'media';
-      if (url.includes('/UserByScreenName') || url.includes('/UserByRestId')) return 'profile';
-      if (url.includes('/UserTweets')) return 'tweets';
-      if (url.includes('/TweetDetail') || url.includes('/TweetResultByRestId')) return 'tweet';
-      if (url.includes('/Viewer')) return 'viewer';
+      const op = extractOp(url);
+      rememberOp(op);
+      if (/^(UserByScreenName|UserByRestId|ProfileSpotlights)/i.test(op)) return 'profile';
+      if (/^(TweetDetail|TweetResultByRestId|TweetResultsByRestIds|TweetResultById)/i.test(op)) return 'tweet';
+      if (/^Viewer$/i.test(op)) return 'viewer';
+      if (/^(UserMedia|UserVideo|UserPhoto|ProfileMedia|ProfileVideo|MediaTimeline|VideoTimeline|UserProfileMedia|UserProfileVideo)/i.test(op)) return 'media';
+      if (/^(UserTweets|UserHighlights|ProfileTweets)/i.test(op)) return 'tweets';
+      if (op && !ignoredOpsRe.test(op)) return 'maybe_media';
+      return '';
     }
     if (url.includes('/i/api/1.1/account/settings.json') || url.includes('/account/verify_credentials.json')) {
       return 'viewer';
@@ -59,18 +72,43 @@ const xPreloadJS = `(function() {
     return '';
   }
 
+  function looksLikeMediaTimelineBody(body) {
+    if (!body || typeof body !== 'string' || body.length < 40) return false;
+    const hasTimeline = body.includes('"TimelineAddEntries"') ||
+      body.includes('"TimelineAddToModule"') ||
+      body.includes('"tweet_results"') ||
+      body.includes('"tweetResult"');
+    if (!hasTimeline) return false;
+    return body.includes('"extended_entities"') ||
+      body.includes('"media_url_https"') ||
+      body.includes('"video_info"') ||
+      body.includes('"profile-grid-') ||
+      body.includes('"TimelineTimelineItem"');
+  }
+
   function record(kind, url, status, body) {
-    if (!kind || !body || typeof body !== 'string' || body.length < 2) return;
-    if (kind === 'viewer') {
+    if (!kind) return;
+    const text = typeof body === 'string' ? body : '';
+    if (kind === 'maybe_media') {
+      if (status === 401 || status === 429) {
+        kind = 'media';
+      } else if (looksLikeMediaTimelineBody(text)) {
+        kind = 'media';
+      } else {
+        return;
+      }
+    }
+    if (status < 400 && text.length < 2) return;
+    if (kind === 'viewer' && text.length >= 2) {
       try {
-        const j = JSON.parse(body);
+        const j = JSON.parse(text);
         if (j && typeof j.screen_name === 'string' && j.screen_name) {
           state.me = j.screen_name;
         }
       } catch (_) {}
     }
     state.seq += 1;
-    state.events.push({ seq: state.seq, kind, url, status, body });
+    state.events.push({ seq: state.seq, kind, url, status, body: text });
     if (state.events.length > 80) {
       state.events.splice(0, state.events.length - 80);
     }
@@ -79,18 +117,23 @@ const xPreloadJS = `(function() {
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = function(input, init) {
-      const url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
-      const kind = classify(url);
+      const reqURL = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
+      const reqKind = classify(reqURL);
       const p = origFetch.apply(this, arguments);
-      if (kind) {
-        p.then(function(resp) {
-          try {
-            resp.clone().text().then(function(txt) {
-              record(kind, url, resp.status || 200, txt);
-            }).catch(function() {});
-          } catch (_) {}
-        }).catch(function() {});
-      }
+      p.then(function(resp) {
+        try {
+          const finalURL = (resp && resp.url) || reqURL;
+          const kind = reqKind || classify(finalURL);
+          if (!kind) return;
+          resp.clone().text().then(function(txt) {
+            record(kind, finalURL, resp.status || 200, txt);
+          }).catch(function() {
+            if (resp && resp.status >= 400) {
+              record(kind, finalURL, resp.status, '');
+            }
+          });
+        } catch (_) {}
+      }).catch(function() {});
       return p;
     };
   }
@@ -102,16 +145,21 @@ const xPreloadJS = `(function() {
     return origOpen.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function() {
-    const kind = classify(this.__xflowURL);
-    if (kind) {
-      this.addEventListener('load', function() {
-        try {
-          if (typeof this.responseText === 'string') {
-            record(kind, this.__xflowURL, this.status || 200, this.responseText);
-          }
-        } catch (_) {}
-      });
-    }
+    const reqKind = classify(this.__xflowURL);
+    this.addEventListener('load', function() {
+      try {
+        const finalURL = this.responseURL || this.__xflowURL || '';
+        const kind = reqKind || classify(finalURL);
+        if (!kind) return;
+        let txt = '';
+        if (this.responseType === '' || this.responseType === 'text') {
+          txt = typeof this.responseText === 'string' ? this.responseText : '';
+        } else if (this.responseType === 'json' && this.response != null) {
+          txt = JSON.stringify(this.response);
+        }
+        record(kind, finalURL, this.status || 200, txt);
+      } catch (_) {}
+    });
     return origSend.apply(this, arguments);
   };
 
@@ -264,16 +312,19 @@ const xPreloadJS = `(function() {
     reset: function() {
       state.events = [];
       state.seenOps = [];
-      return state.seq;
+      return state.docID;
     },
     drain: function(sinceSeq) {
       pauseMedia();
-      const out = state.events.filter(function(e) { return e.seq > sinceSeq; });
-      const last = out.length > 0 ? out[out.length - 1].seq : sinceSeq;
+      let cursor = typeof sinceSeq === 'number' && sinceSeq >= 0 ? sinceSeq : 0;
+      if (cursor > state.seq) cursor = 0;
+      const out = state.events.filter(function(e) { return e.seq > cursor; });
+      const last = out.length > 0 ? out[out.length - 1].seq : cursor;
       if (out.length > 0) {
         state.events = state.events.filter(function(e) { return e.seq > last; });
       }
       return JSON.stringify({
+        docID: state.docID,
         seq: last,
         url: location.href,
         me: detectMe(),
@@ -318,6 +369,7 @@ type capturedEvent struct {
 }
 
 type drainPayload struct {
+	DocID  string          `json:"docID"`
 	Seq    int             `json:"seq"`
 	URL    string          `json:"url"`
 	Me     string          `json:"me"`
@@ -789,13 +841,16 @@ func (s *desktopXAuthService) FetchAccountMedia(ctx context.Context, rawHandle, 
 		s.workerHandle = lowerHandle
 		s.workerSeenIDs = make(map[string]bool)
 		s.workerLastBottomCursor = ""
-		_, _ = page.Eval(`window.__xflow && window.__xflow.reset()`)
+		prevDocID, _ := mygo.EvalAs[string](page, `window.__xflow ? window.__xflow.reset() : ""`)
 		s.workerSeq = 0
 		targetURL := fmt.Sprintf("https://x.com/%s/media", url.PathEscape(handle))
+		if strings.HasPrefix(lowerHandle, "id:") {
+			targetURL = fmt.Sprintf("https://x.com/i/user/%s", url.PathEscape(strings.TrimPrefix(lowerHandle, "id:")))
+		}
 		if err := page.LoadURL(targetURL); err != nil {
 			return nil, fmt.Errorf("加载 X 主页失败: %w", err)
 		}
-		return s.collectAccountPage(ctx, page, lowerHandle, 1, true)
+		return s.collectAccountPage(ctx, page, lowerHandle, 1, true, prevDocID)
 	}
 
 	// Parse page index from "wv|<handle>|<n>" and scroll the live authenticated /media page to trigger next batch.
@@ -807,7 +862,7 @@ func (s *desktopXAuthService) FetchAccountMedia(ctx context.Context, rawHandle, 
 		}
 	}
 	_, _ = page.Eval(`window.__xflow && window.__xflow.scrollMore()`)
-	return s.collectAccountPage(ctx, page, lowerHandle, nextIdx, false)
+	return s.collectAccountPage(ctx, page, lowerHandle, nextIdx, false, "")
 }
 
 type pageDiagnosis struct {
@@ -829,16 +884,17 @@ func diagnosePage(page *mygo.Page) pageDiagnosis {
 	return d
 }
 
-func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo.Page, lowerHandle string, pageIdx int, isFirst bool) (*twitter.AccountMediaPage, error) {
+func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo.Page, lowerHandle string, pageIdx int, isFirst bool, prevDocID string) (*twitter.AccountMediaPage, error) {
 	timeout := 15 * time.Second
 	if isFirst {
-		timeout = 24 * time.Second
+		timeout = 26 * time.Second
 	}
 	startedAt := time.Now()
 	deadline := startedAt.Add(timeout)
 	var (
 		profile           *twitter.AccountProfile
 		tweets            []*twitter.Tweet
+		activeDocID       string
 		gotMediaResp      bool
 		gotMediaAt        time.Time
 		hasBottom         bool
@@ -858,11 +914,25 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 		}
 		dp, err := drainPageEvents(page, &s.workerSeq)
 		if err == nil && dp != nil {
+			// Skip events from the previous document while a same-handle LoadURL navigation is still committing.
+			if isFirst && prevDocID != "" && dp.DocID == prevDocID && time.Since(startedAt) < 3*time.Second {
+				s.workerSeq = 0
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(120 * time.Millisecond):
+				}
+				continue
+			}
+			if dp.DocID != "" && dp.DocID != activeDocID {
+				activeDocID = dp.DocID
+				s.workerSeq = dp.Seq
+			}
 			if isXAuthExpiredURL(dp.URL) {
 				return nil, app.ErrAuthExpired
 			}
 			// Ignore any leftover events from a previous document or about:blank before navigation commits.
-			if isFirst && !strings.Contains(strings.ToLower(dp.URL), "/"+lowerHandle) {
+			if isFirst && !docURLMatchesTarget(dp.URL, lowerHandle) {
 				select {
 				case <-ctx.Done():
 					return nil, ctx.Err()
@@ -880,11 +950,11 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 						return nil, fmt.Errorf("触发 X 接口频控（HTTP 429），请等待 1–2 分钟后重试")
 					}
 					p, reason, perr := twitter.ParseGraphQLProfileStatus([]byte(ev.Body))
-					if reason != "" {
+					if reason != "" && urlTargetsHandle(ev.URL, lowerHandle) {
 						return nil, formatUnavailableProfileError(lowerHandle, reason)
 					}
-					if perr == nil && p != nil {
-						profile = p
+					if perr == nil && profileMatchesTarget(p, lowerHandle) {
+						profile = twitter.MergeAccountProfile(profile, p)
 					}
 				case "media", "tweets":
 					if ev.Status == 401 {
@@ -899,9 +969,28 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 
 					tws, bottom, p, terr := twitter.ParseGraphQLTimeline([]byte(ev.Body), false)
 					if terr == nil {
-						gotMediaResp = true
-						if gotMediaAt.IsZero() {
-							gotMediaAt = time.Now()
+						if profileMatchesTarget(p, lowerHandle) {
+							profile = twitter.MergeAccountProfile(profile, p)
+						}
+						addedNow := 0
+						for _, tw := range tws {
+							if tw.ID == "" || s.workerSeenIDs[tw.ID] {
+								continue
+							}
+							s.workerSeenIDs[tw.ID] = true
+							tweets = append(tweets, tw)
+							addedNow++
+						}
+						hasTimeline := len(tws) > 0 || bottom != "" ||
+							strings.Contains(ev.Body, `"instructions"`) ||
+							strings.Contains(ev.Body, `"entries"`)
+						// On page 1, never let an empty UserTweets response terminate waiting for the
+						// real media/videos tab GraphQL response.
+						if addedNow > 0 || (ev.Kind == "media" && hasTimeline) || (!isFirst && hasTimeline) {
+							gotMediaResp = true
+							if gotMediaAt.IsZero() {
+								gotMediaAt = time.Now()
+							}
 						}
 						if bottom != "" {
 							hasBottom = true
@@ -910,47 +999,36 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 								s.workerLastBottomCursor = bottom
 							}
 						}
-						if profile == nil && p != nil {
-							profile = p
-						}
-						for _, tw := range tws {
-							if tw.ID == "" || s.workerSeenIDs[tw.ID] {
-								continue
-							}
-							s.workerSeenIDs[tw.ID] = true
-							tweets = append(tweets, tw)
-						}
 					}
 				}
 			}
 		}
 
 		// Handle X sensitive-profile viewing gates ("Yes, view profile" / "是，查看个人资料" / etc.) across multiple attempts.
-		if isFirst && !gotMediaResp && gateClicks < 6 && time.Since(lastGateCheck) > 1500*time.Millisecond {
+		if isFirst && len(tweets) == 0 && gateClicks < 6 && time.Since(lastGateCheck) > 1500*time.Millisecond {
 			lastGateCheck = time.Now()
 			if clicked, _ := mygo.EvalAs[bool](page, `window.__xflow ? window.__xflow.clickInterstitial() : false`); clicked {
 				gateClicks++
 				lastScrollTime = time.Now()
-			} else if gateClicks > 0 && !triedMediaTab && time.Since(lastScrollTime) > 2200*time.Millisecond {
+			} else if !triedMediaTab && ((gateClicks > 0 && time.Since(lastScrollTime) > 2200*time.Millisecond) || (!gotMediaResp && time.Since(startedAt) > 5500*time.Millisecond)) {
 				triedMediaTab = true
 				_, _ = page.Eval(fmt.Sprintf(`window.__xflow && window.__xflow.ensureMediaTab(%q)`, lowerHandle))
 			}
 		}
 
-		// Periodically check for terminal X empty states (protected / suspended / 0 media) so we fail fast instead of waiting 24s.
-		if isFirst && !gotMediaResp && time.Since(startedAt) > 4500*time.Millisecond && time.Since(lastDiagCheck) > 3000*time.Millisecond {
+		// Periodically check for terminal X empty states (protected / suspended / not-found) so we fail fast
+		// instead of waiting 26s. Never early-exit on profile.MediaCount == 0 because slim 2026 User payloads
+		// may omit legacy.media_count even on accounts with thousands of videos.
+		if isFirst && !gotMediaResp && len(tweets) == 0 && time.Since(startedAt) > 4500*time.Millisecond && time.Since(lastDiagCheck) > 3000*time.Millisecond {
 			lastDiagCheck = time.Now()
 			diag := diagnosePage(page)
 			if terminalErr := detectTerminalPageError(lowerHandle, profile, diag); terminalErr != nil {
 				return nil, terminalErr
 			}
-			if profile != nil && profile.MediaCount == 0 && !diag.HasSpinner && diag.EmptyBtn == "" {
-				return &twitter.AccountMediaPage{Profile: profile, Tweets: nil, NextCursor: ""}, nil
-			}
 		}
 
 		// On page 1, if X returned a small first batch and has more, perform 1 automatic quick scroll for richer first screen.
-		if isFirst && gotMediaResp && len(tweets) < 18 && hasBottom && !scrolledExtra && time.Since(gotMediaAt) > 350*time.Millisecond {
+		if isFirst && gotMediaResp && len(tweets) > 0 && len(tweets) < 18 && hasBottom && !scrolledExtra && time.Since(gotMediaAt) > 350*time.Millisecond {
 			scrolledExtra = true
 			lastScrollTime = time.Now()
 			_, _ = page.Eval(`window.__xflow && window.__xflow.scrollMore()`)
@@ -960,9 +1038,8 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 			continue
 		}
 
-		// On subsequent pages, if X returned a page of only duplicates/quote-only items AND a newer cursor,
-		// automatically advance up to 2 times instead of terminating early.
-		if !isFirst && gotMediaResp && len(tweets) == 0 && hasNewerBottom && emptyPagesSkipped < 2 {
+		// If X returned an empty/duplicate-only batch AND a newer bottom cursor, automatically advance up to 2 times.
+		if gotMediaResp && len(tweets) == 0 && hasNewerBottom && emptyPagesSkipped < 2 {
 			emptyPagesSkipped++
 			lastScrollTime = time.Now()
 			_, _ = page.Eval(`window.__xflow && window.__xflow.scrollMore()`)
@@ -978,9 +1055,16 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 			_, _ = page.Eval(`window.__xflow && window.__xflow.scrollMore()`)
 		}
 
-		// Return once we have media results (and brief grace for profile on page 1).
+		// Return once we have media results (with brief grace for profile on page 1, and longer grace
+		// if only an empty timeline response has arrived so a delayed Videos/Media batch isn't cut off).
 		if gotMediaResp {
-			if !isFirst || profile != nil || time.Since(gotMediaAt) > 900*time.Millisecond {
+			if !isFirst {
+				break
+			}
+			if len(tweets) > 0 && (profile != nil || time.Since(gotMediaAt) > 900*time.Millisecond) {
+				break
+			}
+			if len(tweets) == 0 && time.Since(gotMediaAt) > 3500*time.Millisecond {
 				break
 			}
 		}
@@ -1026,6 +1110,40 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 		Tweets:     tweets,
 		NextCursor: nextCursor,
 	}, nil
+}
+
+func docURLMatchesTarget(docURL, lowerHandle string) bool {
+	u := strings.ToLower(strings.TrimSpace(docURL))
+	if u == "" || u == "about:blank" {
+		return false
+	}
+	if strings.HasPrefix(lowerHandle, "id:") {
+		return strings.Contains(u, "x.com/") || strings.Contains(u, "twitter.com/")
+	}
+	return strings.Contains(u, "/"+lowerHandle)
+}
+
+func profileMatchesTarget(p *twitter.AccountProfile, lowerHandle string) bool {
+	if p == nil {
+		return false
+	}
+	if strings.HasPrefix(lowerHandle, "id:") {
+		wantID := strings.TrimPrefix(lowerHandle, "id:")
+		return p.ID == "" || p.ID == wantID
+	}
+	return p.ScreenName == "" || strings.EqualFold(p.ScreenName, lowerHandle)
+}
+
+func urlTargetsHandle(rawURL, lowerHandle string) bool {
+	decoded, err := url.QueryUnescape(rawURL)
+	if err != nil {
+		decoded = rawURL
+	}
+	low := strings.ToLower(decoded)
+	if strings.HasPrefix(lowerHandle, "id:") {
+		return strings.Contains(low, strings.TrimPrefix(lowerHandle, "id:"))
+	}
+	return strings.Contains(low, lowerHandle)
 }
 
 func formatUnavailableProfileError(handle, reason string) error {
@@ -1161,7 +1279,10 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 	}
 
 	seq := 0
-	deadline := time.Now().Add(18 * time.Second)
+	startedAt := time.Now()
+	lastGateCheck := startedAt
+	gateClicks := 0
+	deadline := startedAt.Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -1172,7 +1293,7 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 				return nil, app.ErrAuthExpired
 			}
 			for _, ev := range dp.Events {
-				if ev.Kind != "tweet" {
+				if ev.Kind != "tweet" && !((ev.Kind == "media" || ev.Kind == "tweets") && strings.Contains(ev.Body, ref.TweetID)) {
 					continue
 				}
 				if ev.Status == 401 {
@@ -1197,11 +1318,21 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 				}
 			}
 		}
+		if gateClicks < 3 && time.Since(lastGateCheck) > 2000*time.Millisecond {
+			lastGateCheck = time.Now()
+			if clicked, _ := mygo.EvalAs[bool](page, `window.__xflow ? window.__xflow.clickInterstitial() : false`); clicked {
+				gateClicks++
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(220 * time.Millisecond):
 		}
+	}
+	diag := diagnosePage(page)
+	if label := strings.TrimSpace(diag.EmptyHeader); label != "" {
+		return nil, fmt.Errorf("登录态解析推文 %s 失败（%s）", ref.TweetID, truncateDiag(label, 60))
 	}
 	return nil, fmt.Errorf("登录态解析推文 %s 超时", ref.TweetID)
 }
