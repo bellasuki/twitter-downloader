@@ -1,0 +1,93 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and attach Windows assets to (e.g. v2.1.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis
+
+      - name: Verify tests and MyGo vet
+        run: |
+          go tool mygo vet .
+          CGO_ENABLED=0 go test -count=1 ./...
+
+      - name: Build Windows amd64 installer and binary
+        run: go tool mygo build -platform windows/amd64
+
+      - name: Package portable ZIP and checksums
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.ver }}
+        run: |
+          cp "build/windows-amd64/Twitter Downloader.exe" "build/windows-amd64/XFlow-${TAG}-windows-amd64.exe"
+          python3 - <<'PY'
+          import os, zipfile
+          ver = os.environ["VER"]
+          out = f"build/windows-amd64/twitter-downloader-{ver}-windows-amd64-portable.zip"
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              zf.write("build/windows-amd64/Twitter Downloader.exe", "Twitter Downloader.exe")
+              zf.write("build/windows-amd64/icon.png", "icon.png")
+              zf.write("README.md", "README.md")
+          PY
+          (
+            cd build/windows-amd64
+            sha256sum \
+              "twitter-downloader-setup-${VER}-amd64.exe" \
+              "twitter-downloader-${VER}-windows-amd64-portable.zip" \
+              "XFlow-${TAG}-windows-amd64.exe" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.ver }}
+        run: |
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" --title "XFlow ${TAG} — Native X / Twitter Video & GIF Downloader" --generate-notes
+          fi
+          gh release upload "${TAG}" \
+            "build/windows-amd64/twitter-downloader-setup-${VER}-amd64.exe" \
+            "build/windows-amd64/twitter-downloader-${VER}-windows-amd64-portable.zip" \
+            "build/windows-amd64/XFlow-${TAG}-windows-amd64.exe" \
+            "build/windows-amd64/SHA256SUMS.txt" \
+            --clobber
