@@ -1,5 +1,7 @@
 # XFlow — Native X (Twitter) Video, GIF & Image Downloader
 
+**English** | [简体中文](README.zh-CN.md)
+
 A pure-Go native desktop downloader for X (Twitter) videos, animated GIFs, and images, built with [MyGo Native UI](https://mygo.run/) (`v1.0.0-beta.12`).
 
 **Zero cgo · Zero-FFmpeg GIF engine on Windows · Virtualized 500+ item account media explorer · Built-in WebView2 login · Android-ready modular architecture**
