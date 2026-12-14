@@ -29,12 +29,24 @@ const xPreloadJS = `(function() {
   const state = {
     seq: 0,
     events: [],
+    seenOps: [],
     me: "",
   };
 
+  function rememberOp(url) {
+    try {
+      const m = url.match(/\/graphql\/[^/]+\/([^/?#]+)/i);
+      if (m && m[1] && !state.seenOps.includes(m[1])) {
+        state.seenOps.push(m[1]);
+        if (state.seenOps.length > 16) state.seenOps.shift();
+      }
+    } catch (_) {}
+  }
+
   function classify(url) {
     if (!url || typeof url !== 'string') return '';
-    if (url.includes('/i/api/graphql/')) {
+    if (url.includes('/graphql/')) {
+      rememberOp(url);
       if (url.includes('/UserMedia')) return 'media';
       if (url.includes('/UserByScreenName') || url.includes('/UserByRestId')) return 'profile';
       if (url.includes('/UserTweets')) return 'tweets';
@@ -67,7 +79,7 @@ const xPreloadJS = `(function() {
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = function(input, init) {
-      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
       const kind = classify(url);
       const p = origFetch.apply(this, arguments);
       if (kind) {
@@ -86,7 +98,7 @@ const xPreloadJS = `(function() {
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(method, url) {
-    this.__xflowURL = typeof url === 'string' ? url : '';
+    this.__xflowURL = typeof url === 'string' ? url : (url && url.href) || '';
     return origOpen.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function() {
@@ -128,20 +140,48 @@ const xPreloadJS = `(function() {
     return '';
   }
 
+  function isUnsafeButtonText(txt) {
+    return /(log\s*in|sign\s*up|follow|subscribe|settings|learn\s*more|block|mute|report|登录|注册|关注|订阅|设置|了解更多|屏蔽|举报|設定|フォロー|ログイン)/i.test(txt);
+  }
+
   function clickInterstitial() {
     try {
       // Automatically confirm X's sensitive-profile viewing prompt for authenticated users.
-      const btn = document.querySelector('[data-testid="empty_state_button_text"]');
-      if (btn) {
-        btn.click();
-        return true;
+      const btnText = document.querySelector('[data-testid="empty_state_button_text"]');
+      if (btnText) {
+        const txt = (btnText.innerText || '').trim();
+        if (txt && !isUnsafeButtonText(txt)) {
+          const target = btnText.closest('button, [role="button"]') || btnText;
+          target.click();
+          return true;
+        }
       }
-      const candidates = document.querySelectorAll('[data-testid="primaryColumn"] button, [data-testid="primaryColumn"] [role="button"]');
+      const candidates = document.querySelectorAll('[data-testid="emptyState"] button, [data-testid="emptyState"] [role="button"], [data-testid="primaryColumn"] button, [data-testid="primaryColumn"] [role="button"]');
       for (const el of candidates) {
         const txt = (el.innerText || '').trim();
-        if (/^(Yes,\s*view profile|View profile|是，查看个人资料|查看个人资料|显示|Show)$/i.test(txt)) {
+        if (!txt || isUnsafeButtonText(txt)) continue;
+        if (
+          /^(Yes[,\s，]*view\s*profile|View\s*profile|Show|View|Continue|Retry|Try\s*again|是的?[，,\s]*查看(个人资料|简介|主页)|查看(个人资料|简介|内容)|是的?[，,\s]*檢視個人檔案|檢視個人檔案|显示|顯示|继续|繼續|重试|再试一次|はい[、,\s]*プロフィールを表示.*|プロフィールを表示|表示|続行)$/i.test(txt) ||
+          /(view\s*profile|查看个人资料|查看简介|檢視個人檔案|プロフィールを表示)/i.test(txt)
+        ) {
           el.click();
           return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function ensureMediaTab(lowerHandle) {
+    try {
+      const links = document.querySelectorAll('a[role="tab"], [data-testid="primaryColumn"] a');
+      for (const a of links) {
+        const href = (a.getAttribute('href') || '').toLowerCase();
+        if (href === '/' + lowerHandle + '/media' || href.endsWith('/' + lowerHandle + '/media')) {
+          if (a.getAttribute('aria-selected') !== 'true') {
+            a.click();
+            return true;
+          }
         }
       }
     } catch (_) {}
@@ -180,6 +220,37 @@ const xPreloadJS = `(function() {
     return 'idle';
   }
 
+  function diagnose() {
+    let emptyHeader = '';
+    let emptyBody = '';
+    let emptyBtn = '';
+    let hasSpinner = false;
+    try {
+      const h = document.querySelector('[data-testid="empty_state_header_text"]');
+      if (h) emptyHeader = (h.innerText || '').trim();
+      const b = document.querySelector('[data-testid="empty_state_body_text"]');
+      if (b) emptyBody = (b.innerText || '').trim();
+      const btn = document.querySelector('[data-testid="empty_state_button_text"]');
+      if (btn) emptyBtn = (btn.innerText || '').trim();
+      const col = document.querySelector('[data-testid="primaryColumn"]');
+      if (col) {
+        hasSpinner = !!col.querySelector('[role="progressbar"]');
+        if (!emptyHeader) {
+          const es = col.querySelector('[data-testid="emptyState"]');
+          if (es) emptyHeader = (es.innerText || '').trim().slice(0, 140);
+        }
+      }
+    } catch (_) {}
+    return JSON.stringify({
+      url: location.href,
+      emptyHeader: emptyHeader,
+      emptyBody: emptyBody,
+      emptyBtn: emptyBtn,
+      hasSpinner: hasSpinner,
+      seenOps: state.seenOps.slice(0, 12),
+    });
+  }
+
   function pauseMedia() {
     try {
       document.querySelectorAll('video').forEach(function(v) {
@@ -192,6 +263,7 @@ const xPreloadJS = `(function() {
   window.__xflow = {
     reset: function() {
       state.events = [];
+      state.seenOps = [];
       return state.seq;
     },
     drain: function(sinceSeq) {
@@ -209,8 +281,10 @@ const xPreloadJS = `(function() {
       });
     },
     clickInterstitial: clickInterstitial,
+    ensureMediaTab: ensureMediaTab,
     clickRetry: clickRetry,
     pageHint: pageHint,
+    diagnose: diagnose,
     scrollMore: function() {
       clickInterstitial();
       clickRetry();
@@ -521,9 +595,18 @@ func (s *desktopXAuthService) OpenLogin(onUpdate func(app.AuthState)) error {
 }
 
 func (s *desktopXAuthService) OpenBrowserWindow() error {
+	return s.OpenBrowserURL("https://x.com/home")
+}
+
+func (s *desktopXAuthService) OpenBrowserURL(targetURL string) error {
 	if !s.Available() {
 		return fmt.Errorf("当前系统未安装 WebView2 运行时")
 	}
+	target := strings.TrimSpace(targetURL)
+	if !strings.HasPrefix(target, "https://x.com/") && !strings.HasPrefix(target, "https://twitter.com/") {
+		target = "https://x.com/home"
+	}
+
 	s.mu.Lock()
 	sess, err := s.ensureSessionLocked()
 	var parent *mygo.Window
@@ -536,10 +619,10 @@ func (s *desktopXAuthService) OpenBrowserWindow() error {
 	}
 
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:           "X 内置会话检查（可直接查看设置或重新验证）",
-		URL:             "https://x.com/home",
-		Width:           960,
-		Height:          720,
+		Title:           "X 内置浏览器（可直接查看此账号或调整敏感内容设置）",
+		URL:             target,
+		Width:           1020,
+		Height:          740,
 		Parent:          parent,
 		BackgroundColor: "#000000",
 		Page: mygo.PageOptions{
@@ -727,12 +810,32 @@ func (s *desktopXAuthService) FetchAccountMedia(ctx context.Context, rawHandle, 
 	return s.collectAccountPage(ctx, page, lowerHandle, nextIdx, false)
 }
 
+type pageDiagnosis struct {
+	URL         string   `json:"url"`
+	EmptyHeader string   `json:"emptyHeader"`
+	EmptyBody   string   `json:"emptyBody"`
+	EmptyBtn    string   `json:"emptyBtn"`
+	HasSpinner  bool     `json:"hasSpinner"`
+	SeenOps     []string `json:"seenOps"`
+}
+
+func diagnosePage(page *mygo.Page) pageDiagnosis {
+	raw, err := mygo.EvalAs[string](page, `window.__xflow ? window.__xflow.diagnose() : ""`)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return pageDiagnosis{}
+	}
+	var d pageDiagnosis
+	_ = json.Unmarshal([]byte(raw), &d)
+	return d
+}
+
 func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo.Page, lowerHandle string, pageIdx int, isFirst bool) (*twitter.AccountMediaPage, error) {
 	timeout := 15 * time.Second
 	if isFirst {
-		timeout = 18 * time.Second
+		timeout = 24 * time.Second
 	}
-	deadline := time.Now().Add(timeout)
+	startedAt := time.Now()
+	deadline := startedAt.Add(timeout)
 	var (
 		profile           *twitter.AccountProfile
 		tweets            []*twitter.Tweet
@@ -740,10 +843,13 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 		gotMediaAt        time.Time
 		hasBottom         bool
 		hasNewerBottom    bool
-		clickedGate       bool
+		gateClicks        int
+		lastGateCheck     = startedAt
+		triedMediaTab     bool
+		lastDiagCheck     = startedAt
 		scrolledExtra     bool
 		emptyPagesSkipped int
-		lastScrollTime    = time.Now()
+		lastScrollTime    = startedAt
 	)
 
 	for time.Now().Before(deadline) {
@@ -752,10 +858,10 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 		}
 		dp, err := drainPageEvents(page, &s.workerSeq)
 		if err == nil && dp != nil {
-			if isXLoginFlowURL(dp.URL) {
+			if isXAuthExpiredURL(dp.URL) {
 				return nil, app.ErrAuthExpired
 			}
-			// Ignore any leftover events from a previous document before navigation commits.
+			// Ignore any leftover events from a previous document or about:blank before navigation commits.
 			if isFirst && !strings.Contains(strings.ToLower(dp.URL), "/"+lowerHandle) {
 				select {
 				case <-ctx.Done():
@@ -767,7 +873,17 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 			for _, ev := range dp.Events {
 				switch ev.Kind {
 				case "profile":
-					if p, perr := twitter.ParseGraphQLProfile([]byte(ev.Body)); perr == nil && p != nil {
+					if ev.Status == 401 {
+						return nil, app.ErrAuthExpired
+					}
+					if ev.Status == 429 || isGraphQLRateLimited(ev.Body) {
+						return nil, fmt.Errorf("触发 X 接口频控（HTTP 429），请等待 1–2 分钟后重试")
+					}
+					p, reason, perr := twitter.ParseGraphQLProfileStatus([]byte(ev.Body))
+					if reason != "" {
+						return nil, formatUnavailableProfileError(lowerHandle, reason)
+					}
+					if perr == nil && p != nil {
 						profile = p
 					}
 				case "media", "tweets":
@@ -809,10 +925,27 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 			}
 		}
 
-		// Handle X sensitive-profile viewing gate ("Yes, view profile") automatically.
-		if isFirst && !gotMediaResp && !clickedGate && time.Since(lastScrollTime) > 1500*time.Millisecond {
+		// Handle X sensitive-profile viewing gates ("Yes, view profile" / "是，查看个人资料" / etc.) across multiple attempts.
+		if isFirst && !gotMediaResp && gateClicks < 6 && time.Since(lastGateCheck) > 1500*time.Millisecond {
+			lastGateCheck = time.Now()
 			if clicked, _ := mygo.EvalAs[bool](page, `window.__xflow ? window.__xflow.clickInterstitial() : false`); clicked {
-				clickedGate = true
+				gateClicks++
+				lastScrollTime = time.Now()
+			} else if gateClicks > 0 && !triedMediaTab && time.Since(lastScrollTime) > 2200*time.Millisecond {
+				triedMediaTab = true
+				_, _ = page.Eval(fmt.Sprintf(`window.__xflow && window.__xflow.ensureMediaTab(%q)`, lowerHandle))
+			}
+		}
+
+		// Periodically check for terminal X empty states (protected / suspended / 0 media) so we fail fast instead of waiting 24s.
+		if isFirst && !gotMediaResp && time.Since(startedAt) > 4500*time.Millisecond && time.Since(lastDiagCheck) > 3000*time.Millisecond {
+			lastDiagCheck = time.Now()
+			diag := diagnosePage(page)
+			if terminalErr := detectTerminalPageError(lowerHandle, profile, diag); terminalErr != nil {
+				return nil, terminalErr
+			}
+			if profile != nil && profile.MediaCount == 0 && !diag.HasSpinner && diag.EmptyBtn == "" {
+				return &twitter.AccountMediaPage{Profile: profile, Tweets: nil, NextCursor: ""}, nil
 			}
 		}
 
@@ -869,7 +1002,8 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 	}
 	if !gotMediaResp && len(tweets) == 0 {
 		if isFirst {
-			return nil, fmt.Errorf("等待 X 页面返回媒体数据超时（请确认网络代理正常或点击顶部账号查看 X 页面状态）")
+			diag := diagnosePage(page)
+			return nil, formatFirstPageFailure(lowerHandle, profile, diag)
 		}
 		hint, _ := mygo.EvalAs[string](page, `window.__xflow ? window.__xflow.pageHint() : "idle"`)
 		switch hint {
@@ -892,6 +1026,72 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 		Tweets:     tweets,
 		NextCursor: nextCursor,
 	}, nil
+}
+
+func formatUnavailableProfileError(handle, reason string) error {
+	low := strings.ToLower(strings.TrimSpace(reason))
+	switch {
+	case strings.Contains(low, "suspend"):
+		return fmt.Errorf("账号 @%s 已被 X 封禁/冻结", handle)
+	case strings.Contains(low, "notfound"), strings.Contains(low, "offboard"):
+		return fmt.Errorf("未找到账号 @%s（可能不存在、已改名或已注销）", handle)
+	default:
+		return fmt.Errorf("账号 @%s 当前不可访问（%s）", handle, reason)
+	}
+}
+
+func detectTerminalPageError(handle string, prof *twitter.AccountProfile, diag pageDiagnosis) error {
+	combined := strings.ToLower(diag.EmptyHeader + " " + diag.EmptyBody)
+	if prof != nil && prof.Protected && (strings.Contains(combined, "protected") || strings.Contains(combined, "受保护") || strings.Contains(combined, "保護")) {
+		return fmt.Errorf("@%s 为私密受保护账号，需先在 X 关注并获批准后才能抓取", handle)
+	}
+	if strings.Contains(combined, "account suspended") || strings.Contains(combined, "账号已被冻结") || strings.Contains(combined, "帳戶已被停用") {
+		return fmt.Errorf("账号 @%s 已被 X 封禁/冻结", handle)
+	}
+	if strings.Contains(combined, "doesn’t exist") || strings.Contains(combined, "doesn't exist") || strings.Contains(combined, "此账号不存在") || strings.Contains(combined, "此帳戶不存在") {
+		return fmt.Errorf("账号 @%s 不存在或已改名", handle)
+	}
+	return nil
+}
+
+func formatFirstPageFailure(handle string, prof *twitter.AccountProfile, diag pageDiagnosis) error {
+	if err := detectTerminalPageError(handle, prof, diag); err != nil {
+		return err
+	}
+	combined := strings.ToLower(diag.EmptyHeader + " " + diag.EmptyBody + " " + diag.EmptyBtn)
+	label := strings.TrimSpace(diag.EmptyHeader)
+	if label == "" {
+		label = strings.TrimSpace(diag.EmptyBody)
+	}
+	if strings.Contains(combined, "protected") || strings.Contains(combined, "受保护") || strings.Contains(combined, "保護") {
+		return fmt.Errorf("@%s 为私密受保护账号，需先在 X 关注并获批准后才能抓取", handle)
+	}
+	if strings.Contains(combined, "age") || strings.Contains(combined, "年龄") || strings.Contains(combined, "年齡") ||
+		strings.Contains(combined, "sensitive") || strings.Contains(combined, "敏感") ||
+		strings.Contains(combined, "caution") || strings.Contains(combined, "注意") ||
+		strings.Contains(combined, "birth") || strings.Contains(combined, "出生") ||
+		strings.Contains(combined, "setting") || strings.Contains(combined, "设置") || strings.Contains(combined, "設定") {
+		if label != "" {
+			return fmt.Errorf("该账号触发 X 敏感/年龄限制（%s），请点右侧「打开此 X 页面查看」确认或开启敏感媒体设置后重试", truncateDiag(label, 60))
+		}
+		return fmt.Errorf("该账号触发 X 敏感/年龄限制，请点右侧「打开此 X 页面查看」确认查看或开启敏感媒体设置后重试")
+	}
+	if label != "" {
+		return fmt.Errorf("X 页面未返回媒体（%s），可点右侧「打开此 X 页面查看」确认状态", truncateDiag(label, 70))
+	}
+	if len(diag.SeenOps) > 0 {
+		return fmt.Errorf("等待 X 返回 @%s 媒体超时（已收到 %s，可点右侧「打开此 X 页面查看」确认是否存在年龄/验证提示）", handle, strings.Join(diag.SeenOps, "/"))
+	}
+	return fmt.Errorf("等待 X 页面返回媒体数据超时（请确认网络代理正常，或点右侧「打开此 X 页面查看」排查）")
+}
+
+func truncateDiag(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
 }
 
 func isGraphQLRateLimited(body string) bool {
@@ -961,19 +1161,22 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 	}
 
 	seq := 0
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(18 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		dp, err := drainPageEvents(page, &seq)
 		if err == nil && dp != nil {
-			if isXLoginFlowURL(dp.URL) {
+			if isXAuthExpiredURL(dp.URL) {
 				return nil, app.ErrAuthExpired
 			}
 			for _, ev := range dp.Events {
 				if ev.Kind != "tweet" {
 					continue
+				}
+				if ev.Status == 401 {
+					return nil, app.ErrAuthExpired
 				}
 				if ev.Status == 429 || isGraphQLRateLimited(ev.Body) {
 					return nil, fmt.Errorf("触发 X 接口频控（HTTP 429），请稍后重试")
@@ -1043,6 +1246,14 @@ func isXLoginFlowURL(raw string) bool {
 	u := strings.ToLower(strings.TrimSpace(raw))
 	if u == "" || u == "about:blank" {
 		return true
+	}
+	return isXAuthExpiredURL(u)
+}
+
+func isXAuthExpiredURL(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if u == "" || u == "about:blank" {
+		return false
 	}
 	return strings.Contains(u, "/i/flow/login") ||
 		strings.Contains(u, "/i/flow/signup") ||

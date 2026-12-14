@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -28,7 +29,7 @@ func TestMainAppViewAndMenu(t *testing.T) {
 	tt := ui.NewTester(application.View, 1180, 780)
 	defer tt.Close()
 
-	for _, want := range []string{"XFlow", "v2.1.2", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
+	for _, want := range []string{"XFlow", "v2.1.3", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected %q in view, got texts: %q", want, tt.Texts())
 		}
@@ -65,5 +66,32 @@ func TestIsGraphQLRateLimited(t *testing.T) {
 	}
 	if isGraphQLRateLimited(`{"data":{"user":{"result":{}}}}`) {
 		t.Error("normal GraphQL payload should not be flagged as rate limited")
+	}
+}
+
+func TestFormatFirstPageFailureAndAuthURL(t *testing.T) {
+	if isXAuthExpiredURL("about:blank") || isXAuthExpiredURL("") {
+		t.Error("about:blank must not be treated as expired auth during initial worker navigation")
+	}
+	if !isXLoginFlowURL("about:blank") {
+		t.Error("about:blank should remain login-flow-pending for OpenLogin polling")
+	}
+	if !isXAuthExpiredURL("https://x.com/i/flow/login?redirect_after_login=%2FAnaimiya") {
+		t.Error("login redirect URL must trigger ErrAuthExpired")
+	}
+
+	err := formatFirstPageFailure("anaimiya", nil, pageDiagnosis{
+		EmptyHeader: "Age-restricted adult content",
+		EmptyBody:   "To view this media, update your settings.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "敏感/年龄限制") || !strings.Contains(err.Error(), "打开此 X 页面查看") {
+		t.Fatalf("unexpected age-restriction error: %v", err)
+	}
+
+	err = formatFirstPageFailure("anaimiya", nil, pageDiagnosis{
+		SeenOps: []string{"UserByScreenName"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "UserByScreenName") {
+		t.Fatalf("expected seenOps diagnostic hint, got: %v", err)
 	}
 }

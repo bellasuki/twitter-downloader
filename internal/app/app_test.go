@@ -717,6 +717,7 @@ type mockAuthService struct {
 	screenName  string
 	openCalls   int
 	logoutCalls int
+	openedURL   string
 	mediaPage   *twitter.AccountMediaPage
 	pages       map[string]*twitter.AccountMediaPage
 	pageErrs    map[string]error
@@ -739,7 +740,14 @@ func (m *mockAuthService) OpenLogin(onUpdate func(AuthState)) error {
 	}()
 	return nil
 }
-func (m *mockAuthService) OpenBrowserWindow() error { return nil }
+func (m *mockAuthService) OpenBrowserWindow() error {
+	m.openedURL = "https://x.com/home"
+	return nil
+}
+func (m *mockAuthService) OpenBrowserURL(targetURL string) error {
+	m.openedURL = targetURL
+	return nil
+}
 func (m *mockAuthService) ImportCookies(_ context.Context, _, _ string) (AuthState, error) {
 	m.loggedIn = true
 	return AuthState{LoggedIn: true, ScreenName: m.screenName}, nil
@@ -1469,6 +1477,17 @@ func TestLoggedInAccountPaginationEndAndRateLimit(t *testing.T) {
 	}
 	if tt.HasText("已到达当前可免登录抓取的末尾") || tt.HasText("已到达免登录抓取末尾") {
 		t.Fatalf("logged-in mode must never show guest-limit text at end of timeline: texts=%q", tt.Texts())
+	}
+
+	// 4. When an account error occurs while logged in, clicking "在内置 X 打开此页" opens that exact /media URL.
+	application.AccountInput.Set("https://x.com/Anaimiya")
+	application.AccountError.Set("该账号触发 X 敏感/年龄限制")
+	tt.Frame()
+	if err := tt.Click("在内置 X 打开此页"); err != nil {
+		t.Fatal(err)
+	}
+	if authSvc.openedURL != "https://x.com/Anaimiya/media" {
+		t.Fatalf("expected OpenBrowserURL to receive https://x.com/Anaimiya/media, got %q", authSvc.openedURL)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

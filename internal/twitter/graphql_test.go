@@ -201,3 +201,17 @@ func TestParseGraphQLViewerScreenName(t *testing.T) {
 		t.Fatalf("Viewer GraphQL screen_name = %q, want bob_x", got)
 	}
 }
+
+func TestParseGraphQLProfileStatusUnavailable(t *testing.T) {
+	suspended := []byte(`{"data":{"user":{"result":{"__typename":"UserUnavailable","reason":"Suspended"}}}}`)
+	prof, reason, err := ParseGraphQLProfileStatus(suspended)
+	if err != nil || prof != nil || reason != "Suspended" {
+		t.Fatalf("suspended = (%+v, %q, %v), want (nil, Suspended, nil)", prof, reason, err)
+	}
+
+	notFound := []byte(`{"data":{"user":{}}}`)
+	prof, reason, err = ParseGraphQLProfileStatus(notFound)
+	if err != nil || prof != nil || reason != "NotFound" {
+		t.Fatalf("notFound = (%+v, %q, %v), want (nil, NotFound, nil)", prof, reason, err)
+	}
+}

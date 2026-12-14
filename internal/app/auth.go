@@ -29,6 +29,7 @@ type AuthService interface {
 	CheckSession(ctx context.Context) (AuthState, error)
 	OpenLogin(onUpdate func(AuthState)) error
 	OpenBrowserWindow() error
+	OpenBrowserURL(targetURL string) error
 	ImportCookies(ctx context.Context, authToken, ct0 string) (AuthState, error)
 	Logout(ctx context.Context) error
 	SyncProxy() error
@@ -204,6 +205,23 @@ func (a *App) OpenAuthBrowserWindow() {
 	a.AuthDialogOpen.Set(false)
 	if err := a.authService.OpenBrowserWindow(); err != nil {
 		showErrorToast(c, "打开 X 窗口失败", err.Error())
+	}
+}
+
+// OpenCurrentAccountInXBrowser opens the currently entered account's /media page directly inside
+// the shared logged-in X WebView2 window so the user can see or confirm any age/sensitive prompt.
+func (a *App) OpenCurrentAccountInXBrowser() {
+	c := ui.Current()
+	if a.authService == nil || !a.authService.Available() {
+		showErrorToast(c, "不可用", "当前系统环境不支持内置浏览器窗口")
+		return
+	}
+	targetURL := "https://x.com/home"
+	if handle, err := twitter.ParseAccountHandle(a.AccountInput.Peek()); err == nil && handle != "" {
+		targetURL = fmt.Sprintf("https://x.com/%s/media", handle)
+	}
+	if err := a.authService.OpenBrowserURL(targetURL); err != nil {
+		showErrorToast(c, "打开 X 页面失败", err.Error())
 	}
 }
 

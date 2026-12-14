@@ -11,19 +11,73 @@ import (
 // ParseGraphQLProfile extracts an AccountProfile from an X GraphQL UserByScreenName / UserByRestId
 // payload (supporting both legacy and 2025/2026 core/avatar/privacy layouts).
 func ParseGraphQLProfile(body []byte) (*AccountProfile, error) {
-	var root map[string]any
-	if err := json.Unmarshal(body, &root); err != nil {
-		return nil, fmt.Errorf("无效的 X Profile GraphQL JSON: %w", err)
+	prof, reason, err := ParseGraphQLProfileStatus(body)
+	if err != nil {
+		return nil, err
 	}
-	userObj := findUserResultObject(root)
-	if userObj == nil {
+	if reason != "" {
+		return nil, fmt.Errorf("账号不可用（%s）", reason)
+	}
+	if prof == nil {
 		return nil, fmt.Errorf("未在 GraphQL 响应中找到用户信息")
 	}
-	prof := parseGraphQLUserObject(userObj)
-	if prof == nil || (prof.ScreenName == "" && prof.ID == "") {
-		return nil, fmt.Errorf("用户信息为空或账号不存在")
-	}
 	return prof, nil
+}
+
+// ParseGraphQLProfileStatus inspects a UserByScreenName / UserByRestId response and returns either
+// the parsed AccountProfile or an explicit unavailable reason (e.g. "Suspended", "NotFound",
+// "Offboarded", or a GraphQL error message) when X marks the user unavailable.
+func ParseGraphQLProfileStatus(body []byte) (*AccountProfile, string, error) {
+	var root map[string]any
+	if err := json.Unmarshal(body, &root); err != nil {
+		return nil, "", fmt.Errorf("无效的 X Profile GraphQL JSON: %w", err)
+	}
+	if userObj := findUserResultObject(root); userObj != nil {
+		prof := parseGraphQLUserObject(userObj)
+		if prof != nil && (prof.ScreenName != "" || prof.ID != "") {
+			return prof, "", nil
+		}
+	}
+	if reason := findUserUnavailableReason(root); reason != "" {
+		return nil, reason, nil
+	}
+	// Empty data.user = {} is X's response when a username does not exist.
+	if data, ok := root["data"].(map[string]any); ok {
+		if userNode, exists := data["user"]; exists {
+			if um, ok := userNode.(map[string]any); ok && len(um) == 0 {
+				return nil, "NotFound", nil
+			}
+		} else if len(data) == 0 {
+			return nil, "NotFound", nil
+		}
+	}
+	return nil, "", fmt.Errorf("未在 GraphQL 响应中找到用户信息")
+}
+
+func findUserUnavailableReason(node any) string {
+	switch v := node.(type) {
+	case map[string]any:
+		if strings.EqualFold(asString(v["__typename"]), "UserUnavailable") {
+			if r := firstNonEmpty(asString(v["reason"]), asString(v["message"])); r != "" {
+				return r
+			}
+			return "Unavailable"
+		}
+		for _, k := range []string{"data", "user", "user_results", "result"} {
+			if child, ok := v[k]; ok {
+				if r := findUserUnavailableReason(child); r != "" {
+					return r
+				}
+			}
+		}
+	case []any:
+		for _, elem := range v {
+			if r := findUserUnavailableReason(elem); r != "" {
+				return r
+			}
+		}
+	}
+	return ""
 }
 
 // ParseGraphQLTimeline extracts media-bearing tweets, an optional bottom pagination cursor,

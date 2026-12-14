@@ -100,7 +100,18 @@ func (a *App) accountWorkspace(compact bool) {
 					})
 
 					ui.Show(func() bool { return a.AccountError.Get() != "" }, func() {
-						ui.Text(a.AccountError).Style(s.FontSize(11), s.TextColor(colorErrFg))
+						ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+							ui.Text(a.AccountError).Style(s.FontSize(11), s.TextColor(colorErrFg))
+							ui.Show(a.AuthLoggedIn, func() {
+								ui.ButtonBase().Label("在内置 X 打开此页").Style(styleChipBtn).
+									Tooltip("用当前登录态打开此账号的 X 页面，直接确认敏感内容提示或查看原因").
+									OnClick(a.OpenCurrentAccountInXBrowser).
+									Children(func() {
+										ui.Icon(iconGlobe).Style(s.Width(11), s.Height(11))
+										ui.Text("打开此 X 页面查看")
+									})
+							})
+						})
 					})
 				})
 			})
