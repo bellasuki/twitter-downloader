@@ -13,13 +13,20 @@ import (
 )
 
 type syndicationTweet struct {
-	TypeName     string             `json:"__typename"`
-	IDStr        string             `json:"id_str"`
-	Text         string             `json:"text"`
-	CreatedAt    string             `json:"created_at"`
-	User         syndicationUser    `json:"user"`
-	MediaDetails []syndicationMedia `json:"mediaDetails"`
-	QuotedTweet  *syndicationTweet  `json:"quoted_tweet"`
+	TypeName     string               `json:"__typename"`
+	IDStr        string               `json:"id_str"`
+	Text         string               `json:"text"`
+	CreatedAt    string               `json:"created_at"`
+	User         syndicationUser      `json:"user"`
+	MediaDetails []syndicationMedia   `json:"mediaDetails"`
+	Video        *syndicationTopVideo `json:"video"`
+	QuotedTweet  *syndicationTweet    `json:"quoted_tweet"`
+}
+
+type syndicationTopVideo struct {
+	Poster     string               `json:"poster"`
+	DurationMs float64              `json:"durationMs"`
+	Variants   []syndicationVariant `json:"variants"`
 }
 
 type syndicationUser struct {
@@ -242,6 +249,33 @@ func convertSyndicationTweet(src *syndicationTweet, source string) *Tweet {
 			DurationSec:  durSec,
 			Variants:     variants,
 		})
+	}
+
+	if len(t.Media) == 0 && src.Video != nil && len(src.Video.Variants) > 0 {
+		rawVars := make([]Variant, 0, len(src.Video.Variants))
+		for _, v := range src.Video.Variants {
+			rawVars = append(rawVars, Variant{
+				URL:         v.URL,
+				Bitrate:     v.Bitrate,
+				ContentType: v.ContentType,
+			})
+		}
+		variants := normalizeAndSortVariants(MediaVideo, rawVars, 0, 0)
+		if len(variants) > 0 {
+			idx++
+			t.Media = append(t.Media, MediaItem{
+				ID:           fmt.Sprintf("%s_%d", t.ID, idx),
+				TweetID:      t.ID,
+				AuthorHandle: t.Author.ScreenName,
+				Index:        idx,
+				Type:         MediaVideo,
+				ThumbnailURL: src.Video.Poster,
+				Width:        variants[0].Width,
+				Height:       variants[0].Height,
+				DurationSec:  src.Video.DurationMs / 1000.0,
+				Variants:     variants,
+			})
+		}
 	}
 
 	if src.QuotedTweet != nil && src.QuotedTweet.IDStr != "" {

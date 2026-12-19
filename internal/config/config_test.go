@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -58,5 +59,47 @@ func TestStoreCorruptedFileFallsBackToDefaults(t *testing.T) {
 	}
 	if cfg.ProxyMode != "system" {
 		t.Fatalf("expected fallback defaults, got %+v", cfg)
+	}
+}
+
+func TestStoreConcurrentSaveAndOutputDirTrim(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "concurrent", "config.json")
+	store := NewStore(path)
+	wantDir := filepath.Join(t.TempDir(), "CustomSaveDir")
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			s := Defaults()
+			s.OutputDir = "  " + wantDir + "  "
+			if err := store.Save(s); err != nil {
+				errs <- err
+				return
+			}
+			got, err := store.Load()
+			if err != nil {
+				errs <- err
+				return
+			}
+			if got.OutputDir != wantDir {
+				errs <- os.ErrInvalid
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Save/Load failed: %v", err)
+	}
+
+	final, err := store.Load()
+	if err != nil {
+		t.Fatalf("final Load failed: %v", err)
+	}
+	if final.OutputDir != wantDir {
+		t.Fatalf("final OutputDir = %q, want %q", final.OutputDir, wantDir)
 	}
 }

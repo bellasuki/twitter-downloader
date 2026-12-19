@@ -32,11 +32,16 @@ func preparePlatformApp() bool {
 	proxyRouter := netutil.NewProxyRouter(netutil.ProxyMode(savedCfg.ProxyMode), savedCfg.ProxyURL)
 	xAuth := newDesktopXAuthService(proxyRouter, func() *mygo.Window { return mainWin })
 
+	initialOutDir := strings.TrimSpace(savedCfg.OutputDir)
+	if initialOutDir == "" {
+		initialOutDir = defaultOut
+	}
+
 	application := app.New(app.Options{
 		ConfigStore: cfgStore,
 		ProxyRouter: proxyRouter,
 		AuthService: xAuth,
-		OutputDir:   defaultOut,
+		OutputDir:   initialOutDir,
 		Platform: app.PlatformHooks{
 			SupportsFolder: true,
 			CustomChrome:   true,

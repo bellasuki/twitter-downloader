@@ -346,7 +346,7 @@ func New(opts Options) *App {
 	if tr, ok := thumbClient.Transport.(http.RoundTripper); ok && tr != nil {
 		thumbClient.Transport = userAgentRoundTripper{
 			base: tr,
-			ua:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.1.1",
+			ua:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.1.5",
 		}
 	}
 
@@ -364,9 +364,9 @@ func New(opts Options) *App {
 		openVid = defaultVideoOpener
 	}
 
-	outDir := strings.TrimSpace(opts.OutputDir)
+	outDir := strings.TrimSpace(saved.OutputDir)
 	if outDir == "" {
-		outDir = strings.TrimSpace(saved.OutputDir)
+		outDir = strings.TrimSpace(opts.OutputDir)
 	}
 	if outDir == "" {
 		outDir = DefaultOutputDir()
@@ -560,12 +560,16 @@ func (a *App) CloseWindow() {
 
 // SaveConfig persists current user settings to disk if a config.Store is attached.
 func (a *App) SaveConfig() {
+	_ = a.saveConfigErr()
+}
+
+func (a *App) saveConfigErr() error {
 	if a.cfgStore == nil {
-		return
+		return nil
 	}
 	mode, customURL := a.proxyRouter.Settings()
 	cfg := config.Settings{
-		OutputDir:      a.OutputDir.Peek(),
+		OutputDir:      strings.TrimSpace(a.OutputDir.Peek()),
 		ProxyMode:      string(mode),
 		ProxyURL:       customURL,
 		GIFEngine:      string(gifEngineFromLabel(a.GIFEngineLabel.Peek())),
@@ -579,7 +583,7 @@ func (a *App) SaveConfig() {
 		ThemeMode:      a.DarkMode.Peek(),
 		AuthScreenName: a.AuthScreenName.Peek(),
 	}
-	_ = a.cfgStore.Save(cfg)
+	return a.cfgStore.Save(cfg)
 }
 
 // ApplyConcurrency updates the downloader worker pool limit based on the Concurrency dropdown.
@@ -1130,7 +1134,7 @@ func defaultThumbnailLoader(client *http.Client, maxSide int) ThumbnailLoader {
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.1.1")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.1.5")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -1389,13 +1393,18 @@ func (a *App) ChooseOutputDir() {
 			})
 			return
 		}
-		if strings.TrimSpace(chosen) == "" {
+		trimmed := strings.TrimSpace(chosen)
+		if trimmed == "" {
 			return
 		}
+		cleaned := filepath.Clean(trimmed)
 		c.Post(func() {
-			a.OutputDir.Set(chosen)
-			a.SaveConfig()
-			showToast(c, "保存目录已更新")
+			a.OutputDir.Set(cleaned)
+			if saveErr := a.saveConfigErr(); saveErr != nil {
+				showErrorToast(c, "保存目录配置写入失败", saveErr.Error())
+				return
+			}
+			showToast(c, "保存目录已更新："+cleaned)
 		})
 	}()
 }

@@ -25,8 +25,14 @@ func preparePlatformApp() bool {
 		outDir = filepath.Join(dir, "X-Downloads")
 	}
 
+	cfgStore := config.NewStore(cfgPath)
+	savedCfg, _ := cfgStore.Load()
+	if savedCfg.OutputDir != "" {
+		outDir = savedCfg.OutputDir
+	}
+
 	application := app.New(app.Options{
-		ConfigStore: config.NewStore(cfgPath),
+		ConfigStore: cfgStore,
 		OutputDir:   outDir,
 		Platform: app.PlatformHooks{
 			SupportsFolder: false,

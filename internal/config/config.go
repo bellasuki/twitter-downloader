@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Settings stores persistent user preferences across desktop (Windows) and mobile (Android) runs.
@@ -40,8 +41,9 @@ func Defaults() Settings {
 	}
 }
 
-// Store persists Settings to a JSON file on disk atomically.
+// Store persists Settings to a JSON file on disk atomically and safely across concurrent calls.
 type Store struct {
+	mu   sync.Mutex
 	path string
 }
 
@@ -74,6 +76,9 @@ func (s *Store) Load() (Settings, error) {
 		return cfg, nil
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -85,6 +90,7 @@ func (s *Store) Load() (Settings, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Defaults(), err
 	}
+	cfg.OutputDir = strings.TrimSpace(cfg.OutputDir)
 	if cfg.ProxyMode == "" {
 		cfg.ProxyMode = "system"
 	}
@@ -100,12 +106,18 @@ func (s *Store) Load() (Settings, error) {
 	return cfg, nil
 }
 
-// Save writes cfg to disk atomically via a temporary file rename.
+// Save writes cfg to disk atomically via a unique temporary file rename, falling back to
+// direct overwrite if Windows AV/indexer briefly blocks Rename over an existing config.json.
 func (s *Store) Save(cfg Settings) error {
 	if s == nil || s.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 
@@ -114,9 +126,24 @@ func (s *Store) Save(cfg Settings) error {
 		return err
 	}
 
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(dir, "config-*.tmp")
+	if err != nil {
+		return os.WriteFile(s.path, data, 0o644)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	_ = tmpFile.Sync()
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(s.path, data, 0o644)
+	}
+	return nil
 }

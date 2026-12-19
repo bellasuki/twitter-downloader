@@ -1630,6 +1630,81 @@ func TestLoggedInStrictModeNeverFallsBackToGuest(t *testing.T) {
 	}
 }
 
+func TestOutputDirPersistsAcrossRestart(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	store := config.NewStore(cfgPath)
+	defaultDir := filepath.Join(t.TempDir(), "DefaultDownloads")
+	customDir := filepath.Join(t.TempDir(), "CustomVideos")
+
+	// Session 1: starts with defaultDir, user chooses customDir via Settings -> "更改目录".
+	app1 := New(Options{
+		ConfigStore: store,
+		OutputDir:   defaultDir,
+		Platform: PlatformHooks{
+			CustomChrome:   true,
+			SupportsFolder: true,
+			PickDirectory: func(_ string) (string, error) {
+				return customDir, nil
+			},
+		},
+	})
+	if got := app1.OutputDir.Peek(); got != defaultDir {
+		t.Fatalf("initial OutputDir = %q, want %q", got, defaultDir)
+	}
+
+	tt1 := ui.NewTester(app1.View, 1180, 780)
+	defer tt1.Close()
+
+	if err := tt1.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt1.Frame()
+	if err := tt1.Click("更改目录"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt1, 3*time.Second, func() bool {
+		return app1.OutputDir.Peek() == customDir
+	})
+
+	saved, err := store.Load()
+	if err != nil {
+		t.Fatalf("store.Load failed after ChooseOutputDir: %v", err)
+	}
+	if saved.OutputDir != customDir {
+		t.Fatalf("saved OutputDir = %q, want %q", saved.OutputDir, customDir)
+	}
+
+	if u := tt1.Untracked(); len(u) > 0 {
+		t.Errorf("session 1 signals read outside bindings: %v", u)
+	}
+	if se := tt1.StaticEffects(); len(se) > 0 {
+		t.Errorf("session 1 static effects detected: %v", se)
+	}
+
+	// Session 2: simulates app restart even when Options.OutputDir passes defaultDir as fallback.
+	app2 := New(Options{
+		ConfigStore: store,
+		OutputDir:   defaultDir,
+		Platform: PlatformHooks{
+			CustomChrome:   true,
+			SupportsFolder: true,
+		},
+	})
+	if got := app2.OutputDir.Peek(); got != customDir {
+		t.Fatalf("restarted OutputDir was reset to %q, want persisted %q", got, customDir)
+	}
+
+	// Saving settings again on quit must keep customDir intact on disk.
+	app2.SaveConfig()
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("store.Load failed after restart SaveConfig: %v", err)
+	}
+	if reloaded.OutputDir != customDir {
+		t.Fatalf("reloaded OutputDir = %q, want %q", reloaded.OutputDir, customDir)
+	}
+}
+
 func saveScreenshot(t *testing.T, tt *ui.Tester, path string) {
 	t.Helper()
 	for i := 0; i < 40 && tt.Animating(); i++ {

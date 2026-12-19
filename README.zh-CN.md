@@ -88,7 +88,7 @@ twitter-downloader/
 ├── platform_desktop.go           # Windows 无边框窗口控制、单实例唤起、剪贴板监听与系统对话框
 ├── xsession_desktop.go           # 原生 WebView2 X 登录会话、GraphQL 捕获、分页与诊断
 ├── platform_mobile.go            # 移动端平台适配（Android / iOS 分享与存储目录）
-├── mygo.json                     # MyGo 应用清单（v2.1.4）
+├── mygo.json                     # MyGo 应用清单（v2.1.5）
 └── internal/
     ├── netutil/                  # 动态代理路由（WinHTTP 系统代理 / 自定义 HTTP & SOCKS5 / 直连 + CONNECT 桥）
     ├── config/                   # 原子写入 JSON 配置持久化

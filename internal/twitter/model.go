@@ -143,20 +143,33 @@ func (m MediaItem) DurationText() string {
 	return fmt.Sprintf("%02d:%02d", mins, secs)
 }
 
+// VMAPRef holds a Twitter Amplify/Card VMAP XML playlist URL that requires a secondary fetch
+// to extract direct MP4 variants.
+type VMAPRef struct {
+	ID           string
+	URL          string
+	ThumbnailURL string
+	Width        int
+	Height       int
+	DurationSec  float64
+}
+
 // Tweet holds the normalized metadata and extracted media items for one X/Twitter status.
 type Tweet struct {
-	ID               string      `json:"id"`
-	URL              string      `json:"url"`
-	Source           string      `json:"source"`
-	Author           Author      `json:"author"`
-	Text             string      `json:"text"`
-	CreatedAt        string      `json:"created_at,omitempty"`
-	CreatedTimestamp int64       `json:"created_timestamp,omitempty"`
-	Likes            int64       `json:"likes,omitempty"`
-	Reposts          int64       `json:"reposts,omitempty"`
-	Views            int64       `json:"views,omitempty"`
-	Media            []MediaItem `json:"media"`
-	QuotedTweet      *Tweet      `json:"quoted_tweet,omitempty"`
+	ID                  string      `json:"id"`
+	URL                 string      `json:"url"`
+	Source              string      `json:"source"`
+	Author              Author      `json:"author"`
+	Text                string      `json:"text"`
+	CreatedAt           string      `json:"created_at,omitempty"`
+	CreatedTimestamp    int64       `json:"created_timestamp,omitempty"`
+	Likes               int64       `json:"likes,omitempty"`
+	Reposts             int64       `json:"reposts,omitempty"`
+	Views               int64       `json:"views,omitempty"`
+	Media               []MediaItem `json:"media"`
+	QuotedTweet         *Tweet      `json:"quoted_tweet,omitempty"`
+	PendingVMAPs        []VMAPRef   `json:"-"`
+	ReferencedTweetRefs []TweetRef  `json:"-"`
 }
 
 // AccountProfile holds summary metadata for an X/Twitter account.
@@ -387,6 +400,11 @@ func normalizeAndSortVariants(mediaType MediaType, raw []Variant, fallbackW, fal
 		areaJ := out[j].Width * out[j].Height
 		if areaI != areaJ {
 			return areaI > areaJ
+		}
+		hevcI := strings.Contains(strings.ToLower(out[i].URL), "/hevc/")
+		hevcJ := strings.Contains(strings.ToLower(out[j].URL), "/hevc/")
+		if hevcI != hevcJ {
+			return !hevcI
 		}
 		if out[i].Bitrate != out[j].Bitrate {
 			return out[i].Bitrate > out[j].Bitrate

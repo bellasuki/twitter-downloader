@@ -18,7 +18,7 @@ type TweetRef struct {
 var (
 	statusPathRE = regexp.MustCompile(`^/(?:(?:i/web|i|[^/]+)/)?status(?:es)?/(\d{5,22})(?:/.*)?$`)
 	rawTweetIDRE = regexp.MustCompile(`^\d{15,22}$`)
-	urlExtractRE = regexp.MustCompile(`https?://[^\s<>"'\]\)]+`)
+	urlExtractRE = regexp.MustCompile(`https?://[^\s<>"'\]\)）】，。；]+`)
 	// Supported Twitter/X and mirror/embed domains.
 	allowedTweetHosts = map[string]bool{
 		"x.com":              true,
@@ -48,7 +48,7 @@ var (
 // ParseURL parses a single Twitter/X URL, mirror URL, t.co shortlink, or numeric tweet ID.
 func ParseURL(raw string) (TweetRef, error) {
 	trimmed := strings.TrimSpace(raw)
-	trimmed = strings.Trim(trimmed, "<>\"'()[].,;，。；")
+	trimmed = strings.Trim(trimmed, "<>\"'()[].,;（），。；【】")
 	if trimmed == "" {
 		return TweetRef{}, fmt.Errorf("链接不能为空")
 	}

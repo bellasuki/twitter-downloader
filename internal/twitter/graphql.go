@@ -3,6 +3,7 @@ package twitter
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -89,7 +90,7 @@ func ParseGraphQLTimeline(body []byte, includeNonMedia bool) (tweets []*Tweet, b
 		return nil, "", nil, fmt.Errorf("无效的 X Timeline GraphQL JSON: %w", err)
 	}
 
-	seen := make(map[string]bool)
+	seenIdx := make(map[string]int)
 	var walk func(node any)
 	walk = func(node any) {
 		switch v := node.(type) {
@@ -117,9 +118,14 @@ func ParseGraphQLTimeline(body []byte, includeNonMedia bool) (tweets []*Tweet, b
 			// Capture Tweet nodes (both direct Tweet and TweetWithVisibilityResults wrapper).
 			if twObj := unwrapGraphQLTweetObject(v); twObj != nil {
 				tw := parseGraphQLTweetObject(twObj)
-				if tw != nil && tw.ID != "" && !seen[tw.ID] {
-					if includeNonMedia || len(tw.AllMedia(false)) > 0 {
-						seen[tw.ID] = true
+				if tw != nil && tw.ID != "" {
+					hasAny := len(tw.AllMedia(false)) > 0 || len(tw.PendingVMAPs) > 0
+					if prevIdx, exists := seenIdx[tw.ID]; exists {
+						if len(tweets[prevIdx].AllMedia(true)) == 0 && (len(tw.AllMedia(true)) > 0 || len(tw.PendingVMAPs) > 0) {
+							tweets[prevIdx] = tw
+						}
+					} else if includeNonMedia || hasAny {
+						seenIdx[tw.ID] = len(tweets)
 						tweets = append(tweets, tw)
 					}
 				}
@@ -397,10 +403,14 @@ func parseGraphQLTweetObject(obj map[string]any) *Tweet {
 	}
 
 	// Unwrap retweets to the underlying media-bearing tweet so attribution & IDs are accurate.
-	if rtWrap, ok := leg["retweeted_status_result"].(map[string]any); ok {
+	rtWrap, _ := leg["retweeted_status_result"].(map[string]any)
+	if rtWrap == nil {
+		rtWrap, _ = obj["retweeted_status_result"].(map[string]any)
+	}
+	if rtWrap != nil {
 		if rtRes, ok := rtWrap["result"].(map[string]any); ok {
 			if inner := unwrapGraphQLTweetObject(rtRes); inner != nil {
-				if rtTweet := parseGraphQLTweetObject(inner); rtTweet != nil && len(rtTweet.AllMedia(true)) > 0 {
+				if rtTweet := parseGraphQLTweetObject(inner); rtTweet != nil && (len(rtTweet.AllMedia(true)) > 0 || len(rtTweet.PendingVMAPs) > 0) {
 					return rtTweet
 				}
 			}
@@ -445,12 +455,25 @@ func parseGraphQLTweetObject(obj map[string]any) *Tweet {
 		handle = "i"
 	}
 
+	fullText := strings.TrimSpace(asString(leg["full_text"]))
+	var noteTweetResult map[string]any
+	if nt, ok := obj["note_tweet"].(map[string]any); ok {
+		if ntRes, ok := nt["note_tweet_results"].(map[string]any); ok {
+			if res, ok := ntRes["result"].(map[string]any); ok {
+				noteTweetResult = res
+				if longTxt := strings.TrimSpace(asString(res["text"])); longTxt != "" {
+					fullText = longTxt
+				}
+			}
+		}
+	}
+
 	tw := &Tweet{
 		ID:               id,
 		URL:              fmt.Sprintf("https://x.com/%s/status/%s", handle, id),
 		Source:           "X 登录态",
 		Author:           author,
-		Text:             strings.TrimSpace(asString(leg["full_text"])),
+		Text:             fullText,
 		CreatedAt:        createdAt,
 		CreatedTimestamp: createdTS,
 		Likes:            asInt64(leg["favorite_count"]),
@@ -458,7 +481,25 @@ func parseGraphQLTweetObject(obj map[string]any) *Tweet {
 		Views:            views,
 	}
 
-	// Extract media from legacy.extended_entities.media (preferred) or legacy.entities.media.
+	seenMedia := make(map[string]bool)
+	appendMedia := func(item MediaItem) {
+		key := item.ID
+		if len(item.Variants) > 0 {
+			if uk := canonicalVariantKey(item.Variants[0].URL); uk != "" {
+				key = uk
+			}
+		}
+		if key != "" && seenMedia[key] {
+			return
+		}
+		if key != "" {
+			seenMedia[key] = true
+		}
+		item.Index = len(tw.Media) + 1
+		tw.Media = append(tw.Media, item)
+	}
+
+	// 1. Extract standard tweet media from legacy.extended_entities.media (preferred) or legacy.entities.media.
 	var mediaList []any
 	if ext, ok := leg["extended_entities"].(map[string]any); ok {
 		mediaList, _ = ext["media"].([]any)
@@ -468,21 +509,29 @@ func parseGraphQLTweetObject(obj map[string]any) *Tweet {
 			mediaList, _ = ent["media"].([]any)
 		}
 	}
-
-	idx := 0
 	for _, rawM := range mediaList {
 		mMap, ok := rawM.(map[string]any)
 		if !ok {
 			continue
 		}
-		if item, ok := parseGraphQLMediaItem(tw, mMap, idx+1); ok {
-			idx++
-			tw.Media = append(tw.Media, item)
+		if item, ok := parseGraphQLMediaItem(tw, mMap, len(tw.Media)+1); ok {
+			appendMedia(item)
 		}
 	}
 
-	// Extract quoted tweet if present.
-	if qWrap, ok := obj["quoted_status_result"].(map[string]any); ok {
+	// 2. Extract media from X Cards (unified_card video/GIF/carousel cards, player/promo/poll video cards,
+	// and Amplify VMAP cards) commonly used for externally linked or reposted videos.
+	extractGraphQLCardMedia(tw, obj, leg, appendMedia)
+
+	// 3. Extract media from X Articles (article.article_results.result.media_entities / cover_media).
+	extractGraphQLArticleMedia(tw, obj, appendMedia)
+
+	// 4. Extract quoted tweet if present (under obj or legacy).
+	qWrap, _ := obj["quoted_status_result"].(map[string]any)
+	if qWrap == nil {
+		qWrap, _ = leg["quoted_status_result"].(map[string]any)
+	}
+	if qWrap != nil {
 		if qRes, ok := qWrap["result"].(map[string]any); ok {
 			if qInner := unwrapGraphQLTweetObject(qRes); qInner != nil {
 				tw.QuotedTweet = parseGraphQLTweetObject(qInner)
@@ -490,7 +539,383 @@ func parseGraphQLTweetObject(obj map[string]any) *Tweet {
 		}
 	}
 
+	// 5. Collect referenced X status/video links from entities.urls (for tweets that embed another
+	// tweet's video purely via a status/video URL when GraphQL omits inline media).
+	tw.ReferencedTweetRefs = extractReferencedTweetRefs(tw, leg, noteTweetResult)
+
 	return tw
+}
+
+func extractGraphQLCardMedia(tw *Tweet, obj, leg map[string]any, appendMedia func(MediaItem)) {
+	var cardObj map[string]any
+	for _, cand := range []any{obj["card"], obj["tweet_card"], leg["card"]} {
+		if m, ok := cand.(map[string]any); ok && len(m) > 0 {
+			cardObj = m
+			break
+		}
+	}
+	if cardObj == nil {
+		return
+	}
+
+	cardLegacy, _ := cardObj["legacy"].(map[string]any)
+	cardName := strings.ToLower(firstNonEmpty(asString(cardLegacy["name"]), asString(cardObj["name"])))
+	bindings := parseCardBindingValues(cardLegacy["binding_values"])
+	if len(bindings) == 0 {
+		bindings = parseCardBindingValues(cardObj["binding_values"])
+	}
+	if len(bindings) == 0 {
+		return
+	}
+
+	// 2a. unified_card (e.g. video_website / video_app / swipeable_media / reused amplify_video cards).
+	if ucStr := cardBindingString(bindings, "unified_card"); ucStr != "" {
+		var uc map[string]any
+		if err := json.Unmarshal([]byte(ucStr), &uc); err == nil {
+			if mediaEntities, ok := uc["media_entities"].(map[string]any); ok && len(mediaEntities) > 0 {
+				orderedKeys := collectUnifiedCardMediaOrder(uc, mediaEntities)
+				hadDirectMedia := len(tw.Media) > 0
+				for _, mk := range orderedKeys {
+					mMap, ok := mediaEntities[mk].(map[string]any)
+					if !ok {
+						continue
+					}
+					item, ok := parseGraphQLMediaItem(tw, mMap, len(tw.Media)+1)
+					if !ok {
+						continue
+					}
+					// Always include videos/GIFs; include unified_card photos when tweet has no standard media yet.
+					if item.Type == MediaPhoto && hadDirectMedia {
+						continue
+					}
+					appendMedia(item)
+				}
+			}
+		}
+	}
+
+	// 2b. Direct video or Amplify VMAP cards (player, promo_video_*, video_direct_message, poll*choice_video, amplify).
+	thumbURL, thumbW, thumbH := extractCardImage(bindings,
+		"player_image_original", "player_image_x_large", "player_image_large", "player_image", "thumbnail_original",
+	)
+	width := int(firstPositiveInt64(cardBindingInt(bindings, "player_width"), int64(thumbW)))
+	height := int(firstPositiveInt64(cardBindingInt(bindings, "player_height"), int64(thumbH)))
+	durSec := float64(cardBindingInt(bindings, "content_duration_seconds"))
+	contentID := firstNonEmpty(
+		cardBindingString(bindings, "amplify_content_id"),
+		cardBindingString(bindings, "player_content_id"),
+		cardBindingString(bindings, "media_id"),
+	)
+
+	var directVars []Variant
+	var vmapURLs []string
+	for _, key := range []string{"player_stream_url", "player_hls_url", "amplify_url_vmap"} {
+		rawURL := cardBindingString(bindings, key)
+		if rawURL == "" {
+			continue
+		}
+		low := strings.ToLower(rawURL)
+		if key == "amplify_url_vmap" || strings.Contains(low, ".vmap") || strings.Contains(low, "/vmap/") || strings.HasSuffix(canonicalVariantKey(low), ".xml") {
+			vmapURLs = append(vmapURLs, rawURL)
+			continue
+		}
+		if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
+			directVars = append(directVars, Variant{
+				URL:    rawURL,
+				Width:  width,
+				Height: height,
+			})
+		}
+	}
+
+	if len(directVars) > 0 {
+		normalized := normalizeAndSortVariants(MediaVideo, directVars, width, height)
+		if len(normalized) > 0 {
+			id := contentID
+			if id == "" {
+				id = fmt.Sprintf("%s_card_%d", tw.ID, len(tw.Media)+1)
+			}
+			appendMedia(MediaItem{
+				ID:           id,
+				TweetID:      tw.ID,
+				AuthorHandle: tw.Author.ScreenName,
+				Type:         MediaVideo,
+				ThumbnailURL: thumbURL,
+				Width:        width,
+				Height:       height,
+				DurationSec:  durSec,
+				Variants:     normalized,
+			})
+		}
+	} else if len(vmapURLs) > 0 {
+		for _, vURL := range vmapURLs {
+			tw.PendingVMAPs = append(tw.PendingVMAPs, VMAPRef{
+				ID:           contentID,
+				URL:          vURL,
+				ThumbnailURL: thumbURL,
+				Width:        width,
+				Height:       height,
+				DurationSec:  durSec,
+			})
+		}
+	}
+
+	// Avoid pulling webpage preview thumbnails from ordinary summary/summary_large_image link cards.
+	_ = cardName
+}
+
+func extractGraphQLArticleMedia(tw *Tweet, obj map[string]any, appendMedia func(MediaItem)) {
+	art, _ := obj["article"].(map[string]any)
+	if art == nil {
+		return
+	}
+	artRes, _ := art["article_results"].(map[string]any)
+	res, _ := artRes["result"].(map[string]any)
+	if res == nil {
+		return
+	}
+
+	extractInfo := func(info map[string]any, fallbackID string) {
+		if info == nil {
+			return
+		}
+		if _, hasVI := info["video_info"]; hasVI {
+			if item, ok := parseGraphQLMediaItem(tw, info, len(tw.Media)+1); ok {
+				appendMedia(item)
+			}
+			return
+		}
+		if rawVars, ok := info["variants"].([]any); ok && len(rawVars) > 0 {
+			wrapped := map[string]any{
+				"id_str":          fallbackID,
+				"type":            "video",
+				"media_url_https": firstNonEmpty(asString(info["preview_image_url"]), asString(info["original_img_url"])),
+				"original_info": map[string]any{
+					"width":  info["original_img_width"],
+					"height": info["original_img_height"],
+				},
+				"video_info": map[string]any{
+					"duration_millis": info["duration_millis"],
+					"variants":        rawVars,
+				},
+			}
+			if item, ok := parseGraphQLMediaItem(tw, wrapped, len(tw.Media)+1); ok {
+				appendMedia(item)
+			}
+			return
+		}
+		if imgURL := asString(info["original_img_url"]); imgURL != "" && len(tw.Media) == 0 {
+			w := int(asInt64(info["original_img_width"]))
+			h := int(asInt64(info["original_img_height"]))
+			variants := normalizeAndSortVariants(MediaPhoto, []Variant{{
+				URL:    upgradeTwimgPhotoURL(imgURL),
+				Width:  w,
+				Height: h,
+			}}, w, h)
+			if len(variants) > 0 {
+				id := firstNonEmpty(fallbackID, fmt.Sprintf("%s_art_%d", tw.ID, len(tw.Media)+1))
+				appendMedia(MediaItem{
+					ID:           id,
+					TweetID:      tw.ID,
+					AuthorHandle: tw.Author.ScreenName,
+					Type:         MediaPhoto,
+					ThumbnailURL: imgURL,
+					Width:        w,
+					Height:       h,
+					Variants:     variants,
+				})
+			}
+		}
+	}
+
+	if entities, ok := res["media_entities"].([]any); ok {
+		for _, rawE := range entities {
+			em, ok := rawE.(map[string]any)
+			if !ok {
+				continue
+			}
+			info, _ := em["media_info"].(map[string]any)
+			extractInfo(info, firstNonEmpty(asString(em["media_id"]), asString(em["media_key"])))
+		}
+	}
+	if len(tw.Media) == 0 {
+		if cov, ok := res["cover_media"].(map[string]any); ok {
+			info, _ := cov["media_info"].(map[string]any)
+			extractInfo(info, firstNonEmpty(asString(cov["media_id"]), asString(cov["media_key"])))
+		}
+	}
+}
+
+func parseCardBindingValues(raw any) map[string]map[string]any {
+	out := make(map[string]map[string]any)
+	switch bv := raw.(type) {
+	case []any:
+		for _, entry := range bv {
+			em, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			k := asString(em["key"])
+			if k == "" {
+				continue
+			}
+			if val, ok := em["value"].(map[string]any); ok {
+				out[k] = val
+			}
+		}
+	case map[string]any:
+		for k, v := range bv {
+			if vm, ok := v.(map[string]any); ok {
+				out[k] = vm
+			}
+		}
+	}
+	return out
+}
+
+func cardBindingString(bindings map[string]map[string]any, key string) string {
+	val, ok := bindings[key]
+	if !ok || val == nil {
+		return ""
+	}
+	return strings.TrimSpace(firstNonEmpty(asString(val["string_value"]), asString(val["value"])))
+}
+
+func cardBindingInt(bindings map[string]map[string]any, key string) int64 {
+	val, ok := bindings[key]
+	if !ok || val == nil {
+		return 0
+	}
+	return firstPositiveInt64(asInt64(val["integer_value"]), asInt64(val["string_value"]))
+}
+
+func extractCardImage(bindings map[string]map[string]any, keys ...string) (string, int, int) {
+	for _, k := range keys {
+		val, ok := bindings[k]
+		if !ok || val == nil {
+			continue
+		}
+		if img, ok := val["image_value"].(map[string]any); ok {
+			u := strings.TrimSpace(asString(img["url"]))
+			if u != "" && !strings.Contains(u, "/player-placeholder") {
+				return u, int(asInt64(img["width"])), int(asInt64(img["height"]))
+			}
+		}
+	}
+	return "", 0, 0
+}
+
+func collectUnifiedCardMediaOrder(uc map[string]any, mediaEntities map[string]any) []string {
+	var ordered []string
+	seen := make(map[string]bool, len(mediaEntities))
+	addKey := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			return
+		}
+		if _, exists := mediaEntities[k]; exists {
+			seen[k] = true
+			ordered = append(ordered, k)
+		}
+	}
+
+	if compObjs, ok := uc["component_objects"].(map[string]any); ok {
+		visitComp := func(cn string) {
+			cm, ok := compObjs[cn].(map[string]any)
+			if !ok {
+				return
+			}
+			data, _ := cm["data"].(map[string]any)
+			if data == nil {
+				return
+			}
+			addKey(asString(data["id"]))
+			if mediaList, ok := data["media_list"].([]any); ok {
+				for _, item := range mediaList {
+					if im, ok := item.(map[string]any); ok {
+						addKey(asString(im["id"]))
+					}
+				}
+			}
+		}
+
+		visitedComp := make(map[string]bool, len(compObjs))
+		if comps, ok := uc["components"].([]any); ok {
+			for _, rawName := range comps {
+				if cn := asString(rawName); cn != "" && !visitedComp[cn] {
+					visitedComp[cn] = true
+					visitComp(cn)
+				}
+			}
+		}
+
+		compNames := make([]string, 0, len(compObjs))
+		for k := range compObjs {
+			if !visitedComp[k] {
+				compNames = append(compNames, k)
+			}
+		}
+		sort.Strings(compNames)
+		for _, cn := range compNames {
+			visitComp(cn)
+		}
+	}
+
+	rest := make([]string, 0, len(mediaEntities))
+	for k := range mediaEntities {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	return append(ordered, rest...)
+}
+
+func extractReferencedTweetRefs(tw *Tweet, leg, noteTweet map[string]any) []TweetRef {
+	var mediaURLs []TweetRef
+	var otherURLs []TweetRef
+	seen := map[string]bool{tw.ID: true}
+	if tw.QuotedTweet != nil && tw.QuotedTweet.ID != "" {
+		seen[tw.QuotedTweet.ID] = true
+	}
+
+	scanURLs := func(raw any) {
+		arr, ok := raw.([]any)
+		if !ok {
+			return
+		}
+		for _, elem := range arr {
+			um, ok := elem.(map[string]any)
+			if !ok {
+				continue
+			}
+			expanded := strings.TrimSpace(firstNonEmpty(asString(um["expanded_url"]), asString(um["url"])))
+			if expanded == "" {
+				continue
+			}
+			ref, err := ParseURL(expanded)
+			if err != nil || ref.TweetID == "" || seen[ref.TweetID] {
+				continue
+			}
+			seen[ref.TweetID] = true
+			low := strings.ToLower(expanded)
+			if strings.Contains(low, "/video/") || strings.Contains(low, "/photo/") {
+				mediaURLs = append(mediaURLs, ref)
+			} else {
+				otherURLs = append(otherURLs, ref)
+			}
+		}
+	}
+
+	if ent, ok := leg["entities"].(map[string]any); ok {
+		scanURLs(ent["urls"])
+	}
+	if noteTweet != nil {
+		if ent, ok := noteTweet["entity_set"].(map[string]any); ok {
+			scanURLs(ent["urls"])
+		}
+	}
+	return append(mediaURLs, otherURLs...)
 }
 
 func parseGraphQLMediaItem(tw *Tweet, m map[string]any, idx int) (MediaItem, bool) {
@@ -500,10 +925,14 @@ func parseGraphQLMediaItem(tw *Tweet, m map[string]any, idx int) (MediaItem, boo
 		mType = MediaVideo
 	case "animated_gif", "gif":
 		mType = MediaGIF
-	case "photo":
+	case "photo", "image":
 		mType = MediaPhoto
 	default:
-		return MediaItem{}, false
+		if _, hasVI := m["video_info"].(map[string]any); hasVI {
+			mType = MediaVideo
+		} else {
+			return MediaItem{}, false
+		}
 	}
 
 	var origW, origH int
@@ -511,8 +940,21 @@ func parseGraphQLMediaItem(tw *Tweet, m map[string]any, idx int) (MediaItem, boo
 		origW = int(asInt64(orig["width"]))
 		origH = int(asInt64(orig["height"]))
 	}
+	if origW == 0 || origH == 0 {
+		if sizes, ok := m["sizes"].(map[string]any); ok {
+			for _, sk := range []string{"large", "medium", "orig"} {
+				if sm, ok := sizes[sk].(map[string]any); ok {
+					origW = int(firstPositiveInt64(asInt64(sm["w"]), asInt64(sm["width"])))
+					origH = int(firstPositiveInt64(asInt64(sm["h"]), asInt64(sm["height"])))
+					if origW > 0 && origH > 0 {
+						break
+					}
+				}
+			}
+		}
+	}
 
-	thumbURL := asString(m["media_url_https"])
+	thumbURL := firstNonEmpty(asString(m["media_url_https"]), asString(m["media_url"]))
 	var durationSec float64
 	var variants []Variant
 
@@ -534,8 +976,12 @@ func parseGraphQLMediaItem(tw *Tweet, m map[string]any, idx int) (MediaItem, boo
 				if !ok {
 					continue
 				}
+				vURL := asString(vm["url"])
+				if mType == MediaVideo && strings.Contains(vURL, "/tweet_video/") && durationSec == 0 {
+					mType = MediaGIF
+				}
 				variants = append(variants, Variant{
-					URL:         asString(vm["url"]),
+					URL:         vURL,
 					ContentType: asString(vm["content_type"]),
 					Bitrate:     asInt64(vm["bitrate"]),
 				})

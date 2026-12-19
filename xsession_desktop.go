@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -66,6 +67,9 @@ const xPreloadJS = `(function() {
       if (op && !ignoredOpsRe.test(op)) return 'maybe_media';
       return '';
     }
+    if (url.includes('/videos/tweet/config/')) {
+      return 'video_config';
+    }
     if (url.includes('/i/api/1.1/account/settings.json') || url.includes('/account/verify_credentials.json')) {
       return 'viewer';
     }
@@ -82,6 +86,9 @@ const xPreloadJS = `(function() {
     return body.includes('"extended_entities"') ||
       body.includes('"media_url_https"') ||
       body.includes('"video_info"') ||
+      body.includes('"unified_card"') ||
+      body.includes('"player_stream_url"') ||
+      body.includes('"amplify_url_vmap"') ||
       body.includes('"profile-grid-') ||
       body.includes('"TimelineTimelineItem"');
   }
@@ -973,8 +980,18 @@ func (s *desktopXAuthService) collectAccountPage(ctx context.Context, page *mygo
 							profile = twitter.MergeAccountProfile(profile, p)
 						}
 						addedNow := 0
+						var vmapClient *http.Client
 						for _, tw := range tws {
 							if tw.ID == "" || s.workerSeenIDs[tw.ID] {
+								continue
+							}
+							if len(tw.PendingVMAPs) > 0 && len(tw.Media) == 0 {
+								if vmapClient == nil {
+									vmapClient = s.proxyRouter.NewHTTPClient(10 * time.Second)
+								}
+								twitter.EnrichTweetVMAP(ctx, vmapClient, tw)
+							}
+							if len(tw.AllMedia(false)) == 0 {
 								continue
 							}
 							s.workerSeenIDs[tw.ID] = true
@@ -1241,6 +1258,10 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 	}
 	s.mu.Unlock()
 
+	return s.resolveTweetLocked(ctx, sess, ref, 0)
+}
+
+func (s *desktopXAuthService) resolveTweetLocked(ctx context.Context, sess *mygo.Session, ref twitter.TweetRef, depth int) (*twitter.Tweet, error) {
 	// Use an isolated short-lived hidden window sharing the same authenticated Session so
 	// resolving a single protected tweet link never resets the user's scrolled Account Explorer worker.
 	win := mygo.NewWindow(mygo.WindowOptions{
@@ -1256,11 +1277,12 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 			BackgroundThrottling: mygo.ThrottlingOff,
 		},
 	})
-	defer func() {
+	destroyWin := func() {
 		if !win.IsDestroyed() {
 			win.Destroy()
 		}
-	}()
+	}
+	defer destroyWin()
 
 	page := win.Page()
 	if page == nil {
@@ -1278,11 +1300,61 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 		return nil, err
 	}
 
+	var vmapClient *http.Client
+	getVMAPClient := func() *http.Client {
+		if vmapClient == nil {
+			vmapClient = s.proxyRouter.NewHTTPClient(10 * time.Second)
+		}
+		return vmapClient
+	}
+
+	enrichTweet := func(tw *twitter.Tweet) {
+		if tw == nil {
+			return
+		}
+		if len(tw.PendingVMAPs) > 0 || (tw.QuotedTweet != nil && len(tw.QuotedTweet.PendingVMAPs) > 0) {
+			twitter.EnrichTweetVMAP(ctx, getVMAPClient(), tw)
+		}
+	}
+
+	resolveConfigItem := func(ev capturedEvent) *twitter.MediaItem {
+		directItem, vmapRef := twitter.ParseVideoConfig([]byte(ev.Body), ref.TweetID, ref.ScreenName)
+		if vmapRef != nil {
+			if variants, err := twitter.ResolveVMAPVariants(ctx, getVMAPClient(), vmapRef.URL); err == nil && len(variants) > 0 {
+				w, h := vmapRef.Width, vmapRef.Height
+				if w == 0 || h == 0 {
+					w, h = variants[0].Width, variants[0].Height
+				}
+				return &twitter.MediaItem{
+					ID:           vmapRef.ID,
+					TweetID:      ref.TweetID,
+					AuthorHandle: ref.ScreenName,
+					Index:        1,
+					Type:         twitter.MediaVideo,
+					ThumbnailURL: vmapRef.ThumbnailURL,
+					Width:        w,
+					Height:       h,
+					DurationSec:  vmapRef.DurationSec,
+					Variants:     variants,
+				}
+			}
+		}
+		return directItem
+	}
+
 	seq := 0
 	startedAt := time.Now()
 	lastGateCheck := startedAt
 	gateClicks := 0
 	deadline := startedAt.Add(20 * time.Second)
+
+	var (
+		matchedEmpty     *twitter.Tweet
+		matchedEmptyAt   time.Time
+		configItem       *twitter.MediaItem
+		configExactMatch bool
+	)
+
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -1293,6 +1365,24 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 				return nil, app.ErrAuthExpired
 			}
 			for _, ev := range dp.Events {
+				if ev.Kind == "video_config" {
+					if ev.Status >= 400 || len(ev.Body) < 2 {
+						continue
+					}
+					isExactID := strings.Contains(ev.URL, ref.TweetID)
+					if isExactID || !configExactMatch {
+						if item := resolveConfigItem(ev); item != nil {
+							configItem = item
+							configExactMatch = isExactID
+						}
+					}
+					if matchedEmpty != nil && configItem != nil {
+						attachConfigMedia(matchedEmpty, configItem)
+						return matchedEmpty, nil
+					}
+					continue
+				}
+
 				if ev.Kind != "tweet" && !((ev.Kind == "media" || ev.Kind == "tweets") && strings.Contains(ev.Body, ref.TweetID)) {
 					continue
 				}
@@ -1306,18 +1396,59 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 				if terr != nil {
 					continue
 				}
+
+				byID := make(map[string]*twitter.Tweet, len(tws))
 				for _, tw := range tws {
-					if tw.ID == ref.TweetID {
-						return tw, nil
+					if tw != nil && tw.ID != "" {
+						byID[tw.ID] = tw
 					}
 				}
-				for _, tw := range tws {
-					if len(tw.AllMedia(true)) > 0 {
-						return tw, nil
+
+				if target := byID[ref.TweetID]; target != nil {
+					if len(target.AllMedia(true)) == 0 {
+						enrichTweet(target)
+					}
+					if len(target.AllMedia(true)) == 0 && configItem != nil {
+						attachConfigMedia(target, configItem)
+					}
+					if len(target.AllMedia(true)) == 0 && len(target.ReferencedTweetRefs) > 0 {
+						for _, subRef := range target.ReferencedTweetRefs {
+							if sub := byID[subRef.TweetID]; sub != nil {
+								enrichTweet(sub)
+								if attachReferencedMedia(target, sub, subRef) {
+									break
+								}
+							}
+						}
+					}
+					if len(target.AllMedia(true)) > 0 {
+						return target, nil
+					}
+					if matchedEmpty == nil {
+						matchedEmptyAt = time.Now()
+					}
+					matchedEmpty = target
+					continue
+				}
+
+				// Fallback when a retweet was unwrapped to its underlying tweet ID (only when focal tweet hasn't been matched).
+				if matchedEmpty == nil && ev.Kind == "tweet" {
+					for _, tw := range tws {
+						enrichTweet(tw)
+						if len(tw.AllMedia(true)) > 0 {
+							return tw, nil
+						}
 					}
 				}
 			}
 		}
+
+		// Once we have the focal tweet without inline media, wait up to 3.5s for a delayed
+		// /1.1/videos/tweet/config/ response or richer GraphQL event before concluding.
+		if matchedEmpty != nil && time.Since(matchedEmptyAt) > 3500*time.Millisecond {
+			break
+		}
+
 		if gateClicks < 3 && time.Since(lastGateCheck) > 2000*time.Millisecond {
 			lastGateCheck = time.Now()
 			if clicked, _ := mygo.EvalAs[bool](page, `window.__xflow ? window.__xflow.clickInterstitial() : false`); clicked {
@@ -1330,11 +1461,73 @@ func (s *desktopXAuthService) ResolveTweet(ctx context.Context, ref twitter.Twee
 		case <-time.After(220 * time.Millisecond):
 		}
 	}
+
+	if matchedEmpty != nil {
+		if configItem != nil {
+			attachConfigMedia(matchedEmpty, configItem)
+			return matchedEmpty, nil
+		}
+		if depth < 1 && len(matchedEmpty.ReferencedTweetRefs) > 0 {
+			// Release this hidden WebView window before recursing so only one resolver window exists at a time.
+			destroyWin()
+			limit := len(matchedEmpty.ReferencedTweetRefs)
+			if limit > 2 {
+				limit = 2
+			}
+			for _, subRef := range matchedEmpty.ReferencedTweetRefs[:limit] {
+				if ctx.Err() != nil {
+					break
+				}
+				sub, subErr := s.resolveTweetLocked(ctx, sess, subRef, depth+1)
+				if subErr == nil && sub != nil && attachReferencedMedia(matchedEmpty, sub, subRef) {
+					return matchedEmpty, nil
+				}
+			}
+		}
+		return matchedEmpty, nil
+	}
+
 	diag := diagnosePage(page)
 	if label := strings.TrimSpace(diag.EmptyHeader); label != "" {
 		return nil, fmt.Errorf("登录态解析推文 %s 失败（%s）", ref.TweetID, truncateDiag(label, 60))
 	}
 	return nil, fmt.Errorf("登录态解析推文 %s 超时", ref.TweetID)
+}
+
+func attachConfigMedia(tw *twitter.Tweet, item *twitter.MediaItem) {
+	if tw == nil || item == nil {
+		return
+	}
+	cp := *item
+	cp.TweetID = tw.ID
+	if tw.Author.ScreenName != "" {
+		cp.AuthorHandle = tw.Author.ScreenName
+	}
+	cp.Index = len(tw.Media) + 1
+	tw.Media = append(tw.Media, cp)
+}
+
+func attachReferencedMedia(tw, sub *twitter.Tweet, ref twitter.TweetRef) bool {
+	if tw == nil || sub == nil || len(sub.AllMedia(true)) == 0 {
+		return false
+	}
+	lowRaw := strings.ToLower(ref.RawInput)
+	if strings.Contains(lowRaw, "/video/") || strings.Contains(lowRaw, "/photo/") {
+		for _, m := range sub.AllMedia(true) {
+			m.Index = len(tw.Media) + 1
+			m.TweetID = tw.ID
+			if m.AuthorHandle == "" {
+				m.AuthorHandle = tw.Author.ScreenName
+			}
+			tw.Media = append(tw.Media, m)
+		}
+		return len(tw.Media) > 0
+	}
+	if tw.QuotedTweet == nil {
+		tw.QuotedTweet = sub
+		return true
+	}
+	return false
 }
 
 func drainPageEvents(page *mygo.Page, seq *int) (*drainPayload, error) {
