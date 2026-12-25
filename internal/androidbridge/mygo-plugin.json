@@ -1,0 +1,12 @@
+{
+  "mobile": {
+    "id": "xflow_android",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "XFlowAndroidPlugin",
+      "application": [
+        "        <activity-alias\n            android:name=\"${applicationId}.ShareTarget\"\n            android:targetActivity=\"dev.mygo.MyGoActivity\"\n            android:exported=\"true\"\n            android:label=\"用 XFlow 下载\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.SEND\" />\n                <category android:name=\"android.intent.category.DEFAULT\" />\n                <data android:mimeType=\"text/plain\" />\n            </intent-filter>\n        </activity-alias>"
+      ]
+    }
+  }
+}

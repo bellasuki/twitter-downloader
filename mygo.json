@@ -1,8 +1,20 @@
 {
-  "name": "Twitter Downloader",
+  "name": "XFlow",
+  "slug": "twitter-downloader",
   "identifier": "run.mygo.twitterdownloader",
-  "version": "2.1.5",
+  "version": "2.2.0",
+  "icon": "resources/icon.png",
   "out": "build",
+  "urlSchemes": ["xflow"],
   "ios": { "minimumSystemVersion": "17.0" },
-  "android": { "minSdk": 26 }
+  "android": {
+    "minSdk": 26,
+    "cleartextLocalhost": true,
+    "splash": "#F2F5FA",
+    "splashDark": "#090C12",
+    "adaptiveIcon": {
+      "foreground": "resources/android-icon-fg.png",
+      "background": "#1575DE"
+    }
+  }
 }

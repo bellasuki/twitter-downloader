@@ -23,15 +23,19 @@ func (a *App) View() {
 		a.Close()
 	})
 
-	// Apply saved/toggled theme immediately and reactively.
+	// Apply saved/toggled theme immediately and reactively, and keep Android/iOS system bars synced.
 	ui.Effect(func() {
-		switch a.DarkMode.Get() {
+		mode := a.DarkMode.Get()
+		switch mode {
 		case 1:
 			c.SetTheme(ui.LightTheme())
 		case 2:
 			c.SetTheme(ui.DarkTheme())
 		default:
 			c.SetTheme(nil)
+		}
+		if a.platform.SetSystemBars != nil {
+			a.platform.SetSystemBars(mode)
 		}
 	})
 
@@ -70,27 +74,32 @@ func (a *App) View() {
 		}
 	})
 
-	isCompact := ui.NewMemo(func() bool {
-		return c.Size().Get().Width < 780
+	isMobileUI := ui.NewMemo(func() bool {
+		return a.IsMobile() || c.Size().Get().Width < 780
 	})
 
 	ui.Column().Style(
 		styleRoot,
-		s.PaddingTop(func() float32 { return c.SafeArea().Get().Top }),
-		s.PaddingBottom(func() float32 { return c.SafeArea().Get().Bottom }),
+		s.Dynamic(func() s.Attr {
+			if isMobileUI.Get() {
+				// Edge-to-edge on Android/mobile: mobileTopBar and mobileBottomNavBar absorb
+				// top/bottom system bar insets seamlessly with their own surface color.
+				return s.Padding(0)
+			}
+			insets := c.SafeArea().Get()
+			return s.Padding(insets.Top, insets.Right, insets.Bottom, insets.Left)
+		}),
 	).Children(func() {
-		ui.Show(isCompact, func() {
-			a.compactHeaderBar()
-			a.compactBody()
+		ui.Show(isMobileUI, func() {
+			a.mobileShell()
 		}, func() {
 			a.customTitleBar()
 			a.desktopBody()
 			a.footerBar()
+			a.settingsDialog()
+			a.authDialog()
+			a.previewDialog()
 		})
-
-		a.settingsDialog()
-		a.authDialog()
-		a.previewDialog()
 	})
 }
 
@@ -120,7 +129,7 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorWhite))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.1.5").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+			ui.Text("v2.2.0").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 		})
 
 		// Primary view navigation pills.
@@ -287,68 +296,6 @@ func (a *App) desktopBody() {
 				a.queuePane()
 			})
 		})
-	})
-}
-
-func (a *App) compactHeaderBar() {
-	ui.Row().Style(styleCompactHeader).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Shrink(1)).Children(func() {
-			ui.Box().Style(styleBrandBadge).Children(func() {
-				ui.Icon(iconBrand).Style(s.Width(14), s.Height(14), s.TextColor(colorWhite))
-			})
-			ui.Text("XFlow").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-			ui.ButtonBase().
-				Label("X 账号登录").
-				Style(
-					styleIconBtn,
-					s.Dynamic(func() s.Attr {
-						if a.AuthLoggedIn.Get() {
-							return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkFg), s.TextColor(colorOkFg))
-						}
-						return s.Of(s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg))
-					}),
-				).
-				OnClick(a.HandleAuthButtonClick).
-				Children(func() {
-					ui.Show(a.AuthLoggedIn, func() {
-						ui.Icon(iconShieldCheck).Style(s.Width(13), s.Height(13))
-					}, func() {
-						ui.Icon(iconLogin).Style(s.Width(13), s.Height(13))
-					})
-					ui.Text(a.AuthDisplayLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold))
-				})
-			ui.ButtonBase().Style(styleIconBtn).Label("设置").OnClick(a.OpenSettings).Children(func() {
-				ui.Icon(iconSettings).Style(s.Width(14), s.Height(14))
-				ui.Text("设置").Style(s.FontSize(11))
-			})
-			ui.ButtonBase().Style(styleIconBtn).Label("切换主题").OnClick(a.CycleTheme).Children(func() {
-				ui.Show(func() bool { return a.DarkMode.Get() == 1 }, func() {
-					ui.Icon(iconSun).Style(s.Width(14), s.Height(14))
-				}, func() {
-					ui.Icon(iconMoon).Style(s.Width(14), s.Height(14))
-				})
-			})
-		})
-	})
-}
-
-func (a *App) compactBody() {
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(8, 10, 10, 10), s.Gap(8), s.Overflow(s.Clip)).Children(func() {
-		ui.Tabs(a.ActiveTab, "链接解析", "账号抓取", "下载队列").Style(s.Width(s.Fill))
-		ui.TabPanels(a.ActiveTab,
-			func() {
-				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
-					a.inputCard(true)
-					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
-						a.parsedPane(true)
-					})
-				})
-			},
-			func() { a.accountWorkspace(true) },
-			func() { a.queuePane() },
-		).Style(s.Width(s.Fill), s.Grow(1))
 	})
 }
 

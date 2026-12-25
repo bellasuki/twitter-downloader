@@ -2,50 +2,52 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A pure-Go native desktop downloader for X (Twitter) videos, animated GIFs, and images, built with [MyGo Native UI](https://mygo.run/) (`v1.0.0-beta.12`).
+A pure-Go native cross-platform downloader for X (Twitter) videos, animated GIFs, and images, built with [MyGo Native UI](https://mygo.run/) (`v1.0.0-beta.12`) for **Windows x64** and **Android**.
 
-**Zero cgo · Zero-FFmpeg GIF engine on Windows · Virtualized 500+ item account media explorer · Built-in WebView2 login · Android-ready modular architecture**
+**Zero-FFmpeg native GIF engine (Windows & Android) · Google Material Design 3 Android app · Scoped Storage MediaStore gallery sync · Android Share Target · Virtualized 500+ item account media explorer · Built-in One-Click X Login**
 
 ---
 
 ## Key Features
 
-### 1. Integrated One-Click X Login Mode
-- **Zero manual cookie extraction**: Click **登录 X** in the top bar to sign in via the built-in native Edge WebView2 window (supports password login, Google/Apple OAuth, 2FA, and automatic proxy inheritance). Once signed in, the window closes automatically and persists the session across restarts.
-- **Full media & restricted account support**: Passively intercepts official X GraphQL responses (`UserByScreenName`, `UserMedia`, `TweetDetail`) from the authenticated session without hardcoded `queryId` hashes or signature algorithms. Supports age-restricted / sensitive profiles, protected accounts you follow, deep cursor pagination, HTTP 429 rate-limit detection with cursor preservation, and a 1-click **打开此 X 页面查看** button for direct profile inspection.
+### 1. Android App (Google Material Design 3 & Official Android Standards)
+- **Material Design 3 Edge-to-Edge UI**: Adaptive Light / Dark / System themes synchronized with `SystemBars`, 60dp edge-to-edge Top App Bar, 80dp Bottom Navigation Bar with 64×32dp active pill indicator, live queue badge & automatic IME keyboard hiding, 48×48dp touch targets, Material Ink ripples, haptics, and responsive 2-column phone / 3–4-column tablet grids with Pull-to-Refresh.
+- **M3 Bottom Sheets & Predictive Back**: Settings, X Login, Account Filters, and Media Preview open as swipeable Material 3 Bottom Sheets that dismiss cleanly via gesture or Android's Back navigation.
+- **Scoped Storage & MediaStore Gallery Integration**: Saves videos to `Movies/XFlow` and photos/GIFs to `Pictures/XFlow` using atomic `IS_PENDING` MediaStore writes on Android 10–16 (and `MediaScannerConnection` on Android 8–9) — zero legacy storage permissions required, immediately visible in System Gallery / Google Photos.
+- **Android Share Target (`ACTION_SEND`)**: Share any tweet link or `@account` profile directly from the official X Android app (`Share → 用 XFlow 下载`) to launch XFlow and auto-parse media (cold and warm start).
+- **Native Hardware Preview & Zero-FFmpeg Android GIF Engine**: Hardware `MediaPlayer` + `TextureView` in-app video playback, pinch-to-zoom & double-tap zoom (`Zoomable`) for photos, native `MediaMetadataRetriever` + pure-Go 255-color adaptive palette GIF encoding (no external ffmpeg), short foreground service (`KeepRunning`) for reliable background downloads, Adaptive Icon, Android 12+ Splash Screen, and **16 KB page-size compliant** `arm64-v8a` builds.
+
+### 2. Integrated One-Click X Login Mode (Windows & Android)
+- **Zero manual cookie extraction**: Tap **登录 X** to sign in via the built-in native WebView (Edge WebView2 on Windows, Android WebView on Android) with password login, OAuth, 2FA, and proxy inheritance. Sessions persist across restarts automatically.
+- **Forced authenticated scraping & full media support**: Passively intercepts official X GraphQL (`UserByScreenName`, `UserMedia`, `TweetDetail`), unified card, `video_config`, and VMAP responses without hardcoded `queryId` hashes. Supports age-restricted / sensitive profiles, protected accounts you follow, reposted / external card videos, deep cursor pagination, HTTP 429 rate-limit detection with cursor preservation, and a 1-click **打开此 X 页面查看** button.
 - Includes an optional collapsible manual Cookie import fallback (`auth_token` / `ct0`, JSON array, or `cookies.txt`).
 
-### 2. Zero-FFmpeg Native MP4 → GIF Engine (Windows)
-- **Works out of the box with no `ffmpeg.exe` required**:
-  - Decodes H.264 MP4 streams directly through Windows **Media Foundation** (`ui/video.NewReader`) with zero external binaries.
-  - Pure-Go adaptive GIF encoder featuring YUV (`NV12`/`I420`, BT.601/BT.709/BT.2020) → RGBA conversion, **255-color Median-Cut adaptive palette quantization**, **Floyd-Steinberg dithering**, and **delta bounding-box frame compression**.
-  - Configurable in Settings: Built-in Zero-FFmpeg (Auto fallback) / Built-in Only / External FFmpeg.
+### 3. Zero-FFmpeg Native MP4 → GIF Engine (Windows & Android)
+- **Works out of the box with no external `ffmpeg` required**:
+  - **Windows**: Decodes H.264 MP4 directly through Windows **Media Foundation** (`ui/video.NewReader`).
+  - **Android**: Decodes frames directly through Android **`MediaMetadataRetriever`** (`getScaledFrameAtTime`).
+  - Shared pure-Go adaptive GIF encoder with **255-color Median-Cut palette quantization**, **Floyd-Steinberg dithering**, and **delta bounding-box frame compression**.
 
-### 3. Virtualized Account Media Explorer & In-App Cinema Preview
-- **Low-memory viewport virtualization (`ui.GridView` + `ui/netimage`)**: Smoothly handles 500–2,000+ account media items by mounting only visible viewport rows, scaling card thumbnails to 420px via Twitter CDN `small` variants, enforcing a hard **128 MB LRU RAM cap** with 256 MB disk cache, and canceling offscreen downloads automatically.
+### 4. Virtualized Account Media Explorer & In-App Cinema Preview
+- **Low-memory viewport virtualization (`ui.GridView` + `ui/netimage`)**: Smoothly handles 500–2,000+ account media items by mounting only visible viewport rows, enforcing a hard **128 MB LRU RAM cap** with 256 MB disk cache, and canceling offscreen downloads automatically.
 - **Multi-dimensional filtering & sorting**: Filter by media type (Video / GIF / Photo), duration (`≤30s` / `30s–2m` / `>2m`), actual downloadable resolution (`≥720p` / `≥1080p`), and caption keywords; sort by newest, most liked, most viewed, or longest duration; batch select and enqueue downloads.
-- **Native GPU cinema preview**: Click any card to preview videos/GIFs in-app using MyGo's native GPU `ui.Video` player (Media Foundation on Windows) with seek scrubbing, mute/unmute, live resolution switching, and automatic loopback forwarding under custom HTTP/SOCKS5 proxies.
+- **Native GPU / Hardware preview**: Stream videos and GIFs in-app with seek scrubbing, mute/unmute, live resolution switching, and automatic `127.0.0.1` loopback proxy forwarding under custom HTTP/SOCKS5 proxies.
 
-### 4. Frameless Modern Desktop UI & Proxy-Aware Concurrent Downloader
-- **Custom frameless window chrome**: Custom 48px draggable title bar with custom Minimize / Maximize-Restore / Close controls, GPU spring transitions, vector SVG icons, and adaptive Light / Dark / System themes.
-- **Resilient multi-source tweet parser**: `FxTwitter → vxTwitter → Twitter Syndication API → Authenticated Session` fallback chain supporting `x.com`, `twitter.com`, `fxtwitter`, `vxtwitter`, `fixupx`, `t.co` short links, raw tweet IDs, batch multi-line input, and quoted-tweet media extraction.
-- **Windows-native networking & queue**: Automatic Windows WinHTTP / PAC / WPAD system proxy detection (`mygo/netproxy`), custom `HTTP` / `SOCKS5` proxy routing (including automatic CONNECT bridge for WebView2), 1–5 concurrent workers, atomic `.part` writes, optional clipboard link watcher, and persistent JSON settings under `%APPDATA%\Twitter Downloader\config.json`.
-
-### 5. Android-Ready Architecture
-- All core packages (`internal/twitter`, `internal/downloader`, `internal/gifconv`, `internal/netutil`, `internal/config`) are 100% pure Go with zero cgo.
-- `internal/app` adapts automatically below `780dp` to a compact mobile tab layout with `SafeArea` insets, and OS integrations are cleanly decoupled across `platform_desktop.go`, `xsession_desktop.go`, and `platform_mobile.go`.
+### 5. Frameless Modern Desktop UI & Proxy-Aware Concurrent Downloader
+- **Custom frameless Windows chrome**: Custom 48px draggable title bar, GPU spring transitions, vector SVG icons, and adaptive Light / Dark / System themes.
+- **Resilient multi-source tweet parser**: `FxTwitter → vxTwitter → Twitter Syndication API → Authenticated Session` fallback chain supporting `x.com`, `twitter.com`, `fxtwitter`, `vxtwitter`, `fixupx`, `t.co`, raw tweet IDs, batch multi-line input, external reposted video cards, and quoted-tweet media extraction.
+- **Proxy-aware concurrent queue**: Automatic system/VPN proxy detection, custom `HTTP` / `SOCKS5` proxy routing, 1–5 concurrent workers, atomic `.part` writes, optional clipboard link watcher, and persistent JSON settings.
 
 ---
 
-## Download (Windows x64)
+## Download (Windows x64 & Android)
 
 Prebuilt binaries are published on the [GitHub Releases](https://github.com/bellasuki/twitter-downloader/releases) page:
 
-- **Installer (Recommended)**: `twitter-downloader-setup-<version>-amd64.exe`
-- **Portable ZIP**: `twitter-downloader-<version>-windows-amd64-portable.zip`
-- **Standalone EXE**: `XFlow-v<version>-windows-amd64.exe`
-
-**Requirements**: Windows 10 / 11 (64-bit). Microsoft Edge WebView2 Runtime is preinstalled on Windows 11 and most Windows 10 systems (only needed for the optional X Login Mode).
+- **Android APK (arm64-v8a, Android 8.0+ / API 26+)**: `XFlow-v<version>-android-arm64.apk`
+- **Windows Installer (Recommended)**: `twitter-downloader-setup-<version>-amd64.exe`
+- **Windows Portable ZIP**: `twitter-downloader-<version>-windows-amd64-portable.zip`
+- **Windows Standalone EXE**: `XFlow-v<version>-windows-amd64.exe`
 
 ---
 
@@ -54,7 +56,7 @@ Prebuilt binaries are published on the [GitHub Releases](https://github.com/bell
 Requires **Go 1.27.3+** (`go.mod` toolchain directive supported).
 
 ```bash
-# Run full test suite (Native UI, 500-item virtualization, pagination, GIF encoder, proxy router)
+# Run full test suite (Desktop + Android Material 3 UI, 500-item virtualization, GIF encoder, proxy router)
 CGO_ENABLED=0 go test -v ./...
 
 # Run race detector on internal packages
@@ -63,19 +65,12 @@ go test -race ./internal/...
 # Run MyGo reactive UI static checks
 go tool mygo vet .
 
-# Run locally with live reload
-go tool mygo dev
-
 # Cross-compile Windows x64 installer (NSIS) and standalone executable (zero cgo)
 go tool mygo build -platform windows/amd64
-```
 
-### Android Build (Future Mobile Target)
-
-```bash
+# Build Android APK (requires Java 21, Android SDK API 36, and NDK 27.3 LTS)
 go tool mygo doctor
-go tool mygo dev -platform android
-go tool mygo build -platform android
+go tool mygo build -platform android/arm64
 ```
 
 ---
@@ -86,16 +81,22 @@ go tool mygo build -platform android
 twitter-downloader/
 ├── main.go                       # Cross-platform entry point
 ├── platform_desktop.go           # Windows frameless chrome, single-instance, clipboard watcher, dialogs
-├── xsession_desktop.go           # Native WebView2 X login session, GraphQL capture, pagination & diagnostics
-├── platform_mobile.go            # Mobile platform hooks (Android/iOS share & storage)
-├── mygo.json                     # MyGo application manifest (v2.1.5)
+├── platform_mobile.go            # Android/iOS runtime: MediaStore, Share Target, MediaPlayer, haptics, KeepRunning
+├── xsession_common.go            # Shared X GraphQL/card/VMAP preload hook & extraction helpers
+├── xsession_desktop.go           # Desktop Edge WebView2 X login session & worker
+├── xsession_mobile.go            # Android WebView X login session, CookieManager, ProxyController & worker
+├── mygo.json                     # MyGo application manifest (v2.2.0, Android Adaptive Icon & Splash)
+├── resources/
+│   ├── icon.png                  # 1024×1024 app icon
+│   └── android-icon-fg.png       # 1024×1024 Android Adaptive Icon foreground layer
 └── internal/
-    ├── netutil/                  # Dynamic proxy router (WinHTTP system / custom HTTP & SOCKS5 / direct + CONNECT bridge)
+    ├── androidbridge/            # MyGo Android Kotlin plugin (Share Target, MediaStore, MediaMetadataRetriever, WebView worker)
+    ├── netutil/                  # Dynamic proxy router (system / custom HTTP & SOCKS5 / direct + CONNECT bridge)
     ├── config/                   # Atomic JSON settings persistence
-    ├── twitter/                  # Multi-source tweet resolver, GraphQL parsers & account media scraper
-    ├── gifconv/                  # Zero-FFmpeg native MP4 → GIF transcoder + optional FFmpeg fallback
+    ├── twitter/                  # Multi-source tweet resolver, GraphQL/VMAP/card parsers & account media scraper
+    ├── gifconv/                  # Zero-FFmpeg native MP4 → GIF transcoder (Windows MF & Android MediaMetadataRetriever)
     ├── downloader/               # Concurrent download queue, progress/speed tracking, atomic writes
-    └── app/                      # XFlow MyGo Native UI (virtualized GridView, netimage cache, preview modal, auth UX)
+    └── app/                      # XFlow MyGo Native UI (Desktop frameless UI + Material Design 3 mobile UI)
 ```
 
 ---

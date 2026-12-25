@@ -41,15 +41,45 @@ type ThumbnailLoader func(ctx context.Context, rawURL string) (ui.ImageSource, e
 // VideoOpener opens a stream URL into a MyGo VideoPlayer (injectable for headless tests).
 type VideoOpener func(rawURL string) (*ui.VideoPlayer, error)
 
+// MobilePlayerState reports live playback progress from a platform-native mobile video view (Android MediaPlayer / iOS AVPlayer).
+type MobilePlayerState struct {
+	Ready    bool
+	Playing  bool
+	Ended    bool
+	Position time.Duration
+	Duration time.Duration
+	Width    int
+	Height   int
+	Error    string
+}
+
+// MobileVideoHandle wraps a platform-native embedded video view for mobile preview sheets.
+type MobileVideoHandle interface {
+	NativeView() ui.NativeWebView
+	Play()
+	Pause()
+	Seek(to time.Duration)
+	SetMuted(muted bool)
+	Destroy()
+}
+
 // PlatformHooks holds OS-level desktop/mobile actions (frameless window chrome, file pickers,
-// shell integration, and notifications).
+// shell integration, MediaStore gallery export, haptics, system bars, and notifications).
 type PlatformHooks struct {
-	PickDirectory  func(current string) (string, error)
-	PickFFmpegFile func(current string) (string, error)
-	OpenPath       func(path string) error
-	ShowInFolder   func(path string)
-	Notify         func(title, body string)
-	SupportsFolder bool
+	IsMobile         bool
+	PickDirectory    func(current string) (string, error)
+	PickFFmpegFile   func(current string) (string, error)
+	OpenPath         func(path string) error
+	OpenMedia        func(uri, path, mimeType string) error
+	ShareFile        func(path string) error
+	ShowInFolder     func(path string)
+	ExportMedia      func(ctx context.Context, localPath string, mediaType twitter.MediaType, filename string) (uri string, displayPath string, err error)
+	KeepRunning      func(reason string) func()
+	Haptic           func(kind string)
+	SetSystemBars    func(themeMode int)
+	OpenMobilePlayer func(streamURL string, isGIF bool, onState func(MobilePlayerState)) (MobileVideoHandle, error)
+	Notify           func(title, body string)
+	SupportsFolder   bool
 
 	// Custom frameless desktop window controls (nil on mobile/headless).
 	CustomChrome   bool
@@ -165,15 +195,17 @@ type ParseFailure struct {
 // QueueRow represents one download job with granular per-field signals so progress updates
 // only repaint the affected bar and label without rebuilding the row.
 type QueueRow struct {
-	ID         string
-	MediaType  twitter.MediaType
-	AsGIF      bool
-	Filename   *ui.Signal[string]
-	FilePath   *ui.Signal[string]
-	Status     *ui.Signal[downloader.Status]
-	Progress   *ui.Signal[float64]
-	DetailText *ui.Signal[string]
-	ErrorText  *ui.Signal[string]
+	ID           string
+	MediaType    twitter.MediaType
+	AsGIF        bool
+	Filename     *ui.Signal[string]
+	FilePath     *ui.Signal[string]
+	MediaURI     *ui.Signal[string]
+	GallerySaved *ui.Signal[bool]
+	Status       *ui.Signal[downloader.Status]
+	Progress     *ui.Signal[float64]
+	DetailText   *ui.Signal[string]
+	ErrorText    *ui.Signal[string]
 }
 
 // App owns the application state, services, and reactive signals for the MyGo Native UI.
@@ -212,29 +244,33 @@ type App struct {
 	ParseFailures *ui.Signal[[]ParseFailure]
 
 	// Account scraper state (managed in account_state.go).
-	AccountInput    *ui.Signal[string]
-	AccountLoading  *ui.Signal[bool]
-	AccountMoreBusy *ui.Signal[bool]
-	AccountError    *ui.Signal[string]
-	AccountProfile  *ui.Signal[*twitter.AccountProfile]
-	AccountAvatar   *ui.Signal[ui.ImageSource]
-	AccountCursor   *ui.Signal[string]
-	AccountRows     *ui.Signal[[]*MediaRow]
-	AccountTypeFlt  *ui.Signal[int]    // FilterAll / FilterVideo / FilterGIF / FilterPhoto
-	AccountDurFlt   *ui.Signal[string] // 全部时长 / 短视频 / 中等 / 长视频
-	AccountResFlt   *ui.Signal[string] // 全部分辨率 / ≥ 720p / ≥ 1080p
-	AccountSort     *ui.Signal[string] // 最新发布 / 最多点赞 / 最多播放 / 最长时长
-	AccountKeyword  *ui.Signal[string]
-	AccountSelRev   *ui.Signal[int]
+	AccountInput      *ui.Signal[string]
+	AccountLoading    *ui.Signal[bool]
+	AccountMoreBusy   *ui.Signal[bool]
+	AccountError      *ui.Signal[string]
+	AccountProfile    *ui.Signal[*twitter.AccountProfile]
+	AccountAvatar     *ui.Signal[ui.ImageSource]
+	AccountCursor     *ui.Signal[string]
+	AccountRows       *ui.Signal[[]*MediaRow]
+	AccountTypeFlt    *ui.Signal[int]    // FilterAll / FilterVideo / FilterGIF / FilterPhoto
+	AccountDurFlt     *ui.Signal[string] // 全部时长 / 短视频 / 中等 / 长视频
+	AccountResFlt     *ui.Signal[string] // 全部分辨率 / ≥ 720p / ≥ 1080p
+	AccountSort       *ui.Signal[string] // 最新发布 / 最多点赞 / 最多播放 / 最长时长
+	AccountKeyword    *ui.Signal[string]
+	AccountSelRev     *ui.Signal[int]
+	AccountFilterOpen *ui.Signal[bool] // Mobile Material 3 filter bottom sheet
 
-	// In-app preview modal state (managed in preview_state.go).
-	PreviewOpen     *ui.Signal[bool]
-	PreviewRow      *ui.Signal[*MediaRow]
-	PreviewPlayer   *ui.Signal[*ui.VideoPlayer]
-	PreviewPhoto    *ui.Signal[ui.ImageSource]
-	PreviewLoading  *ui.Signal[bool]
-	PreviewFallback *ui.Signal[string]
-	PreviewVariant  *ui.Signal[string]
+	// In-app preview modal/sheet state (managed in preview_state.go).
+	PreviewOpen        *ui.Signal[bool]
+	PreviewRow         *ui.Signal[*MediaRow]
+	PreviewPlayer      *ui.Signal[*ui.VideoPlayer]
+	PreviewMobileView  *ui.Signal[MobileVideoHandle]
+	PreviewMobileState *ui.Signal[MobilePlayerState]
+	PreviewMobileMuted *ui.Signal[bool]
+	PreviewPhoto       *ui.Signal[ui.ImageSource]
+	PreviewLoading     *ui.Signal[bool]
+	PreviewFallback    *ui.Signal[string]
+	PreviewVariant     *ui.Signal[string]
 
 	// User settings signals.
 	OutputDir      *ui.Signal[string]
@@ -247,7 +283,7 @@ type App struct {
 	SplitRatio     *ui.Signal[float32]
 	DarkMode       *ui.Signal[int] // 0 = 跟随系统, 1 = 浅色, 2 = 深色
 
-	// Settings dialog & Windows/Network/GIF engine options.
+	// Settings dialog/sheet & Network/GIF engine options.
 	SettingsOpen    *ui.Signal[bool]
 	ProxyModeLabel  *ui.Signal[string]
 	ProxyCustomURL  *ui.Signal[string]
@@ -265,24 +301,26 @@ type App struct {
 	QueueRevision *ui.Signal[int]
 
 	// Internal synchronization for UI context & goroutines.
-	mu               sync.Mutex
-	uiCtx            *ui.Context
-	queueByID        map[string]*QueueRow
-	lastSniffed      string
-	lastCopiedURL    string
-	parseSeq         atomic.Uint64
-	failSeq          atomic.Uint64
-	accountSeq       atomic.Uint64
-	previewSeq       atomic.Uint64
-	parseMu          sync.Mutex
-	parseStop        context.CancelFunc
-	accountMu        sync.Mutex
-	accountStop      context.CancelFunc
-	thumbMu          sync.Mutex
-	thumbStop        context.CancelFunc
-	thumbCtx         context.Context
-	previewProxyStop func()
-	supportsFolder   bool
+	mu                 sync.Mutex
+	uiCtx              *ui.Context
+	queueByID          map[string]*QueueRow
+	lastSniffed        string
+	lastCopiedURL      string
+	pendingExternalRaw string
+	keepRunningStop    func()
+	parseSeq           atomic.Uint64
+	failSeq            atomic.Uint64
+	accountSeq         atomic.Uint64
+	previewSeq         atomic.Uint64
+	parseMu            sync.Mutex
+	parseStop          context.CancelFunc
+	accountMu          sync.Mutex
+	accountStop        context.CancelFunc
+	thumbMu            sync.Mutex
+	thumbStop          context.CancelFunc
+	thumbCtx           context.Context
+	previewProxyStop   func()
+	supportsFolder     bool
 }
 
 // New constructs an App ready to attach to a MyGo window (Windows/Desktop/Android) or ui.NewTester.
@@ -423,28 +461,32 @@ func New(opts Options) *App {
 			return slices.Equal(x, y)
 		}),
 
-		AccountInput:    ui.NewSignal(""),
-		AccountLoading:  ui.NewSignal(false),
-		AccountMoreBusy: ui.NewSignal(false),
-		AccountError:    ui.NewSignal(""),
-		AccountProfile:  ui.NewSignal[*twitter.AccountProfile](nil),
-		AccountAvatar:   ui.NewSignal[ui.ImageSource](nil),
-		AccountCursor:   ui.NewSignal(""),
-		AccountRows:     ui.NewSignalFunc([]*MediaRow(nil), slices.Equal),
-		AccountTypeFlt:  ui.NewSignal(FilterAll),
-		AccountDurFlt:   ui.NewSignal(DurFilterAll),
-		AccountResFlt:   ui.NewSignal(ResFilterAll),
-		AccountSort:     ui.NewSignal(SortNewest),
-		AccountKeyword:  ui.NewSignal(""),
-		AccountSelRev:   ui.NewSignal(0),
+		AccountInput:      ui.NewSignal(""),
+		AccountLoading:    ui.NewSignal(false),
+		AccountMoreBusy:   ui.NewSignal(false),
+		AccountError:      ui.NewSignal(""),
+		AccountProfile:    ui.NewSignal[*twitter.AccountProfile](nil),
+		AccountAvatar:     ui.NewSignal[ui.ImageSource](nil),
+		AccountCursor:     ui.NewSignal(""),
+		AccountRows:       ui.NewSignalFunc([]*MediaRow(nil), slices.Equal),
+		AccountTypeFlt:    ui.NewSignal(FilterAll),
+		AccountDurFlt:     ui.NewSignal(DurFilterAll),
+		AccountResFlt:     ui.NewSignal(ResFilterAll),
+		AccountSort:       ui.NewSignal(SortNewest),
+		AccountKeyword:    ui.NewSignal(""),
+		AccountSelRev:     ui.NewSignal(0),
+		AccountFilterOpen: ui.NewSignal(false),
 
-		PreviewOpen:     ui.NewSignal(false),
-		PreviewRow:      ui.NewSignal[*MediaRow](nil),
-		PreviewPlayer:   ui.NewSignal[*ui.VideoPlayer](nil),
-		PreviewPhoto:    ui.NewSignal[ui.ImageSource](nil),
-		PreviewLoading:  ui.NewSignal(false),
-		PreviewFallback: ui.NewSignal(""),
-		PreviewVariant:  ui.NewSignal(""),
+		PreviewOpen:        ui.NewSignal(false),
+		PreviewRow:         ui.NewSignal[*MediaRow](nil),
+		PreviewPlayer:      ui.NewSignal[*ui.VideoPlayer](nil),
+		PreviewMobileView:  ui.NewSignal[MobileVideoHandle](nil),
+		PreviewMobileState: ui.NewSignal(MobilePlayerState{}),
+		PreviewMobileMuted: ui.NewSignal(false),
+		PreviewPhoto:       ui.NewSignal[ui.ImageSource](nil),
+		PreviewLoading:     ui.NewSignal(false),
+		PreviewFallback:    ui.NewSignal(""),
+		PreviewVariant:     ui.NewSignal(""),
 
 		OutputDir:      ui.NewSignal(outDir),
 		DefaultQuality: ui.NewSignal(saved.DefaultQuality),
@@ -496,6 +538,14 @@ func DefaultOutputDir() string {
 func (a *App) Close() {
 	a.releasePreviewResources()
 
+	a.mu.Lock()
+	stopKeep := a.keepRunningStop
+	a.keepRunningStop = nil
+	a.mu.Unlock()
+	if stopKeep != nil {
+		stopKeep()
+	}
+
 	a.parseMu.Lock()
 	if a.parseStop != nil {
 		a.parseStop()
@@ -527,7 +577,26 @@ func (a *App) Close() {
 func (a *App) bindContext(c *ui.Context) {
 	a.mu.Lock()
 	a.uiCtx = c
+	pending := a.pendingExternalRaw
+	a.pendingExternalRaw = ""
 	a.mu.Unlock()
+	if pending != "" && c != nil {
+		c.Post(func() {
+			a.IngestExternalURLs(pending)
+		})
+	}
+}
+
+// Haptic triggers a subtle platform haptic tick on mobile devices (no-op on desktop).
+func (a *App) Haptic(kind string) {
+	if a.platform.Haptic != nil {
+		a.platform.Haptic(kind)
+	}
+}
+
+// IsMobile reports whether the app is running on a mobile OS (Android / iOS).
+func (a *App) IsMobile() bool {
+	return a.platform.IsMobile
 }
 
 func (a *App) postToUI(fn func()) {
@@ -746,17 +815,46 @@ func (a *App) HandleClipboardChange(text string) {
 	})
 }
 
-// IngestExternalURLs accepts tweet URLs from Windows second-instance CLI arguments or Android Share intents.
+// IngestExternalURLs accepts tweet or profile URLs from Windows second-instance CLI arguments or Android Share intents.
 func (a *App) IngestExternalURLs(raw string) {
-	refs := twitter.ExtractRefs(raw)
-	if len(refs) == 0 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return
 	}
-	a.postToUI(func() {
-		a.ActiveTab.Set(TabLinks)
-		a.InputText.Set(strings.TrimSpace(raw))
-		if a.uiCtx != nil && !a.Parsing.Peek() {
-			a.parseRefs(a.uiCtx, refs)
+	refs := twitter.ExtractRefs(trimmed)
+	var handle string
+	if len(refs) == 0 {
+		if h, err := twitter.ParseAccountHandle(trimmed); err == nil && h != "" {
+			handle = h
+		}
+	}
+	if len(refs) == 0 && handle == "" {
+		return
+	}
+
+	a.mu.Lock()
+	c := a.uiCtx
+	if c == nil {
+		a.pendingExternalRaw = trimmed
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+
+	c.Post(func() {
+		a.Haptic("selection")
+		if len(refs) > 0 {
+			a.ActiveTab.Set(TabLinks)
+			a.InputText.Set(trimmed)
+			if !a.Parsing.Peek() {
+				a.parseRefs(c, refs)
+			}
+			return
+		}
+		a.ActiveTab.Set(TabAccount)
+		a.AccountInput.Set("@" + handle)
+		if !a.AccountLoading.Peek() {
+			a.fetchAccountWithContext(c)
 		}
 	})
 }
@@ -1424,10 +1522,29 @@ func (a *App) OpenOutputDir() {
 	}
 }
 
-// OpenDownloadedFile opens a completed media file with the system default player.
+// OpenDownloadedFile opens a completed media file with the system default player (or Android ACTION_VIEW).
 func (a *App) OpenDownloadedFile(row *QueueRow) {
 	c := ui.Current()
-	if row == nil || a.platform.OpenPath == nil {
+	if row == nil {
+		return
+	}
+	a.Haptic("light")
+	if a.platform.OpenMedia != nil {
+		mime := ""
+		switch {
+		case row.AsGIF && strings.HasSuffix(strings.ToLower(row.FilePath.Peek()), ".gif"):
+			mime = "image/gif"
+		case row.MediaType == twitter.MediaPhoto:
+			mime = "image/*"
+		default:
+			mime = "video/*"
+		}
+		if err := a.platform.OpenMedia(row.MediaURI.Peek(), row.FilePath.Peek(), mime); err != nil {
+			showErrorToast(c, "打开文件失败", err.Error())
+		}
+		return
+	}
+	if a.platform.OpenPath == nil {
 		return
 	}
 	if err := a.platform.OpenPath(row.FilePath.Peek()); err != nil {
@@ -1435,18 +1552,44 @@ func (a *App) OpenDownloadedFile(row *QueueRow) {
 	}
 }
 
+// ShareDownloadedFile opens the mobile system Share Sheet for a completed download.
+func (a *App) ShareDownloadedFile(row *QueueRow) {
+	c := ui.Current()
+	if row == nil {
+		return
+	}
+	a.Haptic("light")
+	if a.platform.ShareFile != nil {
+		if err := a.platform.ShareFile(row.FilePath.Peek()); err != nil {
+			showErrorToast(c, "分享失败", err.Error())
+		}
+		return
+	}
+	a.RevealDownloadedFile(row)
+}
+
 // RevealDownloadedFile highlights a completed media file in Explorer / Finder / Share sheet.
 func (a *App) RevealDownloadedFile(row *QueueRow) {
 	if row == nil || a.platform.ShowInFolder == nil {
 		return
 	}
+	a.Haptic("light")
 	a.platform.ShowInFolder(row.FilePath.Peek())
 }
 
 // CycleTheme toggles between System (0), Light (1), and Dark (2) themes.
 func (a *App) CycleTheme() {
 	next := (a.DarkMode.Peek() + 1) % 3
-	a.DarkMode.Set(next)
+	a.SetThemeMode(next)
+}
+
+// SetThemeMode explicitly sets System (0), Light (1), or Dark (2) theme and persists it.
+func (a *App) SetThemeMode(mode int) {
+	if mode < 0 || mode > 2 {
+		mode = 0
+	}
+	a.Haptic("selection")
+	a.DarkMode.Set(mode)
 	a.SaveConfig()
 }
 
@@ -1456,15 +1599,17 @@ func (a *App) ensureQueueRow(snap downloader.Snapshot) *QueueRow {
 	row, ok := a.queueByID[snap.ID]
 	if !ok {
 		row = &QueueRow{
-			ID:         snap.ID,
-			MediaType:  snap.Request.MediaType,
-			AsGIF:      snap.Request.ConvertToGIF,
-			Filename:   ui.NewSignal(snap.Filename),
-			FilePath:   ui.NewSignal(snap.FilePath),
-			Status:     ui.NewSignal(snap.Status),
-			Progress:   ui.NewSignal(snap.ProgressFraction()),
-			DetailText: ui.NewSignal(formatQueueDetail(snap)),
-			ErrorText:  ui.NewSignal(snap.Error),
+			ID:           snap.ID,
+			MediaType:    snap.Request.MediaType,
+			AsGIF:        snap.Request.ConvertToGIF,
+			Filename:     ui.NewSignal(snap.Filename),
+			FilePath:     ui.NewSignal(snap.FilePath),
+			MediaURI:     ui.NewSignal(""),
+			GallerySaved: ui.NewSignal(false),
+			Status:       ui.NewSignal(snap.Status),
+			Progress:     ui.NewSignal(snap.ProgressFraction()),
+			DetailText:   ui.NewSignal(formatQueueDetail(snap)),
+			ErrorText:    ui.NewSignal(snap.Error),
 		}
 		a.queueByID[snap.ID] = row
 		a.mu.Unlock()
@@ -1490,16 +1635,77 @@ func (a *App) handleDownloadUpdate(snap downloader.Snapshot) {
 		row.FilePath.Set(snap.FilePath)
 		row.Status.Set(snap.Status)
 		row.Progress.Set(snap.ProgressFraction())
-		row.DetailText.Set(formatQueueDetail(snap))
+		if !row.GallerySaved.Peek() {
+			row.DetailText.Set(formatQueueDetail(snap))
+		}
 		row.ErrorText.Set(snap.Error)
 
 		if prevStatus != snap.Status {
 			a.QueueRevision.Update(func(v int) int { return v + 1 })
-			if snap.Status == downloader.StatusDone && a.platform.Notify != nil && !a.hasActiveDownloadsPeek() {
-				a.platform.Notify("下载完成", fmt.Sprintf("已保存 %s", snap.Filename))
+			a.syncKeepRunningLocked()
+
+			if snap.Status == downloader.StatusDone {
+				a.Haptic("success")
+				if a.platform.ExportMedia != nil && !row.GallerySaved.Peek() {
+					a.exportToGalleryAsync(row, snap)
+				}
+				if a.platform.Notify != nil && !a.hasActiveDownloadsPeek() {
+					a.platform.Notify("下载完成", fmt.Sprintf("已保存 %s", snap.Filename))
+				}
+			} else if snap.Status == downloader.StatusFailed {
+				a.Haptic("error")
 			}
 		}
 	})
+}
+
+func (a *App) exportToGalleryAsync(row *QueueRow, snap downloader.Snapshot) {
+	exportFn := a.platform.ExportMedia
+	if exportFn == nil || snap.FilePath == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		uri, displayPath, err := exportFn(ctx, snap.FilePath, snap.Request.MediaType, snap.Filename)
+		if err != nil {
+			return
+		}
+		a.postToUI(func() {
+			if uri != "" {
+				row.MediaURI.Set(uri)
+			}
+			row.GallerySaved.Set(true)
+			detail := formatQueueDetail(snap)
+			if displayPath != "" {
+				detail += " · 已存入相册"
+			}
+			row.DetailText.Set(detail)
+		})
+	}()
+}
+
+func (a *App) syncKeepRunningLocked() {
+	if a.platform.KeepRunning == nil {
+		return
+	}
+	active := a.hasActiveDownloadsPeek()
+	a.mu.Lock()
+	hasHold := a.keepRunningStop != nil
+	if active && !hasHold {
+		stop := a.platform.KeepRunning("正在下载 X 媒体")
+		a.keepRunningStop = stop
+		a.mu.Unlock()
+		return
+	}
+	if !active && hasHold {
+		stop := a.keepRunningStop
+		a.keepRunningStop = nil
+		a.mu.Unlock()
+		stop()
+		return
+	}
+	a.mu.Unlock()
 }
 
 func (a *App) hasActiveDownloadsPeek() bool {

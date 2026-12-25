@@ -39,7 +39,10 @@ func (a *App) QuickFetchAccount(handle string) {
 
 // FetchAccount starts a fresh media scrape for the account entered in AccountInput.
 func (a *App) FetchAccount() {
-	c := ui.Current()
+	a.fetchAccountWithContext(ui.Current())
+}
+
+func (a *App) fetchAccountWithContext(c *ui.Context) {
 	raw := strings.TrimSpace(a.AccountInput.Peek())
 	handle, err := twitter.ParseAccountHandle(raw)
 	if err != nil {

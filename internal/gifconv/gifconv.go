@@ -143,6 +143,9 @@ func (c *Converter) UsingNative() bool {
 // EngineSummary returns a compact status label describing the active GIF engine.
 func (c *Converter) EngineSummary() string {
 	if c.UsingNative() {
+		if runtime.GOOS == "android" {
+			return "Android 原生免 ffmpeg"
+		}
 		return "内置免 ffmpeg"
 	}
 	if c.resolvePath() != "" {

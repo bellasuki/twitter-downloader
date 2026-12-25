@@ -451,4 +451,179 @@ var (
 		s.Justify(s.SpaceBetween),
 		s.Gap(12),
 	)
+
+	// Material Design 3 (M3) Android mobile tokens: 48dp touch targets, tonal surfaces, pill buttons.
+	styleM3TopBar = s.Of(
+		s.Width(s.Fill),
+		s.Background(colorTitleBar),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(colorBorder),
+		s.Shrink(0),
+	)
+
+	styleM3BottomBar = s.Of(
+		s.Width(s.Fill),
+		s.Background(colorTitleBar),
+		s.BorderWidth(1, 0, 0, 0),
+		s.BorderColor(colorBorder),
+		s.Shrink(0),
+	)
+
+	styleM3Card = s.Of(
+		s.Width(s.Fill),
+		s.Padding(16),
+		s.Radius(20),
+		s.Background(colorCard),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
+		s.Shadow(shadowSoft),
+		s.Gap(12),
+	)
+
+	styleM3TonalCard = s.Of(
+		s.Width(s.Fill),
+		s.Padding(16),
+		s.Radius(18),
+		s.Background(colorCard2),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
+		s.Gap(10),
+	)
+
+	styleM3SearchBar = s.Of(
+		s.Width(s.Fill),
+		s.MinHeight(52),
+		s.Padding(4, 6, 4, 14),
+		s.Radius(26),
+		s.Background(colorCard),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
+		s.Shadow(shadowSoft),
+		s.Align(s.Center),
+		s.Gap(8),
+	)
+
+	styleM3IconBtn48 = s.Of(
+		s.Width(48),
+		s.Height(48),
+		s.Radius(24),
+		s.Position(s.Relative),
+		s.Overflow(s.Clip),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.TextColor(s.Palette.Text),
+		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.95)),
+		ui.Animate(trMicro),
+	)
+
+	styleM3FilledBtn = s.Of(
+		s.MinHeight(48),
+		s.Padding(0, 20),
+		s.Radius(24),
+		s.Position(s.Relative),
+		s.Overflow(s.Clip),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(8),
+		s.Background(colorBrandBg),
+		s.TextColor(colorWhite),
+		s.FontSize(14),
+		s.FontWeight(s.Semibold),
+		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.98)),
+		s.Disabled(s.Opacity(0.42)),
+		ui.Animate(trMicro),
+	)
+
+	styleM3TonalBtn = s.Of(
+		s.MinHeight(44),
+		s.Padding(0, 16),
+		s.Radius(22),
+		s.Position(s.Relative),
+		s.Overflow(s.Clip),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(6),
+		s.Background(colorBrandSoft),
+		s.TextColor(colorBrandFg),
+		s.FontSize(13),
+		s.FontWeight(s.Semibold),
+		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.98)),
+		s.Disabled(s.Opacity(0.42)),
+		ui.Animate(trMicro),
+	)
+
+	styleM3OutlinedBtn = s.Of(
+		s.MinHeight(44),
+		s.Padding(0, 16),
+		s.Radius(22),
+		s.Position(s.Relative),
+		s.Overflow(s.Clip),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(6),
+		s.Background(colorCard),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorderStrong),
+		s.TextColor(s.Palette.Text),
+		s.FontSize(13),
+		s.FontWeight(s.Medium),
+		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.98)),
+		s.Disabled(s.Opacity(0.42)),
+		ui.Animate(trMicro),
+	)
+
+	styleM3FilterChip = s.Of(
+		s.MinHeight(36),
+		s.Padding(0, 14),
+		s.Radius(10),
+		s.Position(s.Relative),
+		s.Overflow(s.Clip),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(6),
+		s.Background(colorCard),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
+		s.TextColor(s.Palette.TextMuted),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(trMicro),
+	)
+
+	styleM3FilterChipActive = s.Of(
+		s.Background(colorBrandSoft),
+		s.BorderColor(colorAccentBorder),
+		s.TextColor(colorBrandFg),
+		s.FontWeight(s.Semibold),
+	)
+
+	styleM3AccountMediaCard = s.Of(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinWidth(0),
+		s.Padding(8),
+		s.Radius(16),
+		s.Background(colorCard),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
+		s.Justify(s.SpaceBetween),
+		s.Gap(6),
+	)
+
+	styleM3QueueCard = s.Of(
+		s.Width(s.Fill),
+		s.Padding(14),
+		s.Radius(16),
+		s.Background(colorCard),
+		s.BorderWidth(1),
+		s.BorderColor(colorBorder),
+		s.Gap(10),
+		s.Enter(s.Opacity(0), s.Y(8)),
+		ui.Animate(trCard),
+	)
 )

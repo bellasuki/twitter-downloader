@@ -122,6 +122,37 @@ func (a *App) loadPreviewStream(c *ui.Context, seq uint64, row *MediaRow, v twit
 		}
 	}
 
+	if a.platform.OpenMobilePlayer != nil {
+		isGIF := row.Item.Type == twitter.MediaGIF
+		a.PreviewMobileMuted.Set(isGIF)
+		a.PreviewMobileState.Set(MobilePlayerState{})
+		handle, err := a.platform.OpenMobilePlayer(streamURL, isGIF, func(st MobilePlayerState) {
+			a.postToUI(func() {
+				if a.previewSeq.Load() != seq {
+					return
+				}
+				a.PreviewMobileState.Set(st)
+				if st.Ready || st.Error != "" {
+					a.PreviewLoading.Set(false)
+				}
+				if st.Error != "" {
+					a.PreviewFallback.Set("视频流加载受限，已显示高清封面，可直接下载")
+				}
+			})
+		})
+		if a.previewSeq.Load() != seq {
+			if handle != nil {
+				handle.Destroy()
+			}
+			return
+		}
+		if err == nil && handle != nil {
+			a.PreviewMobileView.Set(handle)
+			a.PreviewLoading.Set(false)
+			return
+		}
+	}
+
 	player, err := a.openVideo(streamURL)
 	if a.previewSeq.Load() != seq {
 		if player != nil {
@@ -132,7 +163,11 @@ func (a *App) loadPreviewStream(c *ui.Context, seq uint64, row *MediaRow, v twit
 	a.PreviewLoading.Set(false)
 	if err != nil {
 		a.stopPreviewProxy()
-		a.PreviewFallback.Set("当前系统环境不支持内嵌视频播放（Windows 下可原生播放），已显示高清封面，可直接下载")
+		if a.platform.IsMobile {
+			a.PreviewFallback.Set("暂不支持在线解码此视频流，已显示高清封面，可直接下载至相册")
+		} else {
+			a.PreviewFallback.Set("当前系统环境不支持内嵌视频播放（Windows 下可原生播放），已显示高清封面，可直接下载")
+		}
 		return
 	}
 	if row.Item.Type == twitter.MediaGIF {
@@ -222,6 +257,11 @@ func (a *App) closePreviewPlayer() {
 		a.PreviewPlayer.Set(nil)
 		p.Close()
 	}
+	if mv := a.PreviewMobileView.Peek(); mv != nil {
+		a.PreviewMobileView.Set(nil)
+		mv.Destroy()
+	}
+	a.PreviewMobileState.Set(MobilePlayerState{})
 	a.stopPreviewProxy()
 }
 

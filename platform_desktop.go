@@ -186,7 +186,16 @@ func preparePlatformApp() bool {
 
 func resolveConfigPath() string {
 	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
-		return filepath.Join(dir, "config.json")
+		cfgPath := filepath.Join(dir, "config.json")
+		if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+			legacy := filepath.Join(filepath.Dir(dir), "Twitter Downloader", "config.json")
+			if data, readErr := os.ReadFile(legacy); readErr == nil && len(data) > 0 {
+				if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
+					_ = os.WriteFile(cfgPath, data, 0o600)
+				}
+			}
+		}
+		return cfgPath
 	}
 	return config.DefaultPath()
 }

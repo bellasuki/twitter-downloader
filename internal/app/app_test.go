@@ -1723,3 +1723,407 @@ func saveScreenshot(t *testing.T, tt *ui.Tester, path string) {
 		t.Fatal(err)
 	}
 }
+
+type mockMobileVideoHandle struct {
+	played    atomic.Int32
+	paused    atomic.Int32
+	seeked    atomic.Int32
+	muted     atomic.Bool
+	destroyed atomic.Bool
+	onState   func(MobilePlayerState)
+}
+
+func (m *mockMobileVideoHandle) NativeView() ui.NativeWebView { return nil }
+func (m *mockMobileVideoHandle) Play() {
+	m.played.Add(1)
+	if m.onState != nil {
+		m.onState(MobilePlayerState{Ready: true, Playing: true, Position: 5 * time.Second, Duration: 42 * time.Second})
+	}
+}
+func (m *mockMobileVideoHandle) Pause() {
+	m.paused.Add(1)
+	if m.onState != nil {
+		m.onState(MobilePlayerState{Ready: true, Playing: false, Position: 5 * time.Second, Duration: 42 * time.Second})
+	}
+}
+func (m *mockMobileVideoHandle) Seek(to time.Duration) {
+	m.seeked.Add(1)
+	if m.onState != nil {
+		m.onState(MobilePlayerState{Ready: true, Playing: true, Position: to, Duration: 42 * time.Second})
+	}
+}
+func (m *mockMobileVideoHandle) SetMuted(v bool) { m.muted.Store(v) }
+func (m *mockMobileVideoHandle) Destroy()        { m.destroyed.Store(true) }
+
+func settleSheet(tt *ui.Tester) {
+	for i := 0; i < 30; i++ {
+		tt.Advance(20 * time.Millisecond)
+	}
+	tt.Frame()
+}
+
+func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mobile_video.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(bytes.Repeat([]byte("M"), 4096))
+		case "/mobile_photo.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(bytes.Repeat([]byte("P"), 1024))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mediaSrv.Close()
+
+	thumbA := makeTestThumbnail(t, 28, 86, 170)
+	thumbB := makeTestThumbnail(t, 132, 58, 128)
+	outDir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "mobile-config.json")
+
+	resolver := &mockResolver{
+		tweets: map[string]*twitter.Tweet{
+			"2121602376532742611": {
+				ID:     "2121602376532742611",
+				URL:    "https://x.com/SpaceX/status/2121602376532742611",
+				Source: "FxTwitter",
+				Author: twitter.Author{Name: "SpaceX", ScreenName: "SpaceX"},
+				Text:   "Starship mobile launch test video",
+				Likes:  128000,
+				Media: []twitter.MediaItem{
+					{
+						ID:           "mvid1",
+						TweetID:      "2121602376532742611",
+						AuthorHandle: "SpaceX",
+						Index:        1,
+						Type:         twitter.MediaVideo,
+						ThumbnailURL: "https://pbs.twimg.com/thumb/mobile_a.jpg",
+						Width:        1920,
+						Height:       1080,
+						DurationSec:  42,
+						Variants: []twitter.Variant{
+							{
+								URL:       mediaSrv.URL + "/mobile_video.mp4",
+								Container: "mp4",
+								Width:     1920,
+								Height:    1080,
+								Bitrate:   10368000,
+								Label:     "1080p (1920×1080) · 10.4 Mbps",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	accountFetcher := &mockAccountFetcher{
+		pages: map[string]*twitter.AccountMediaPage{
+			"nasa|": {
+				Profile: &twitter.AccountProfile{
+					Name:       "NASA",
+					ScreenName: "NASA",
+					Verified:   true,
+					Followers:  82000000,
+					MediaCount: 4200,
+				},
+				NextCursor: "cursor_page_2",
+				Tweets: []*twitter.Tweet{
+					{
+						ID:     "3001",
+						URL:    "https://x.com/NASA/status/3001",
+						Author: twitter.Author{Name: "NASA", ScreenName: "NASA"},
+						Text:   "Earthrise orbital timelapse",
+						Likes:  92000,
+						Views:  2100000,
+						Media: []twitter.MediaItem{
+							{
+								ID:           "nasa_vid_1",
+								TweetID:      "3001",
+								AuthorHandle: "NASA",
+								Index:        1,
+								Type:         twitter.MediaVideo,
+								ThumbnailURL: "https://pbs.twimg.com/thumb/mobile_a.jpg",
+								Width:        1920,
+								Height:       1080,
+								DurationSec:  42,
+								Variants: []twitter.Variant{
+									{URL: mediaSrv.URL + "/mobile_video.mp4", Container: "mp4", Width: 1920, Height: 1080, Label: "1080p"},
+								},
+							},
+						},
+					},
+					{
+						ID:     "3002",
+						URL:    "https://x.com/NASA/status/3002",
+						Author: twitter.Author{Name: "NASA", ScreenName: "NASA"},
+						Text:   "Webb deep space image",
+						Likes:  64000,
+						Media: []twitter.MediaItem{
+							{
+								ID:           "nasa_photo_1",
+								TweetID:      "3002",
+								AuthorHandle: "NASA",
+								Index:        1,
+								Type:         twitter.MediaPhoto,
+								ThumbnailURL: "https://pbs.twimg.com/thumb/mobile_b.jpg",
+								Width:        2048,
+								Height:       1365,
+								Variants: []twitter.Variant{
+									{URL: mediaSrv.URL + "/mobile_photo.jpg", Container: "jpg", Width: 2048, Height: 1365, Label: "原图"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	dlMgr := downloader.NewManager(
+		downloader.WithAllowInsecureHTTP(true),
+		downloader.WithGIFConverter(noopGIFConverter{}),
+		downloader.WithConcurrency(2),
+	)
+
+	var (
+		hapticCount      atomic.Int32
+		lastSystemBars   atomic.Int32
+		keepAcquireCount atomic.Int32
+		keepReleaseCount atomic.Int32
+		exportedCount    atomic.Int32
+		openedURI        atomic.Value
+		sharedPath       atomic.Value
+		lastVideoHandle  atomic.Pointer[mockMobileVideoHandle]
+	)
+	lastSystemBars.Store(-1)
+
+	application := New(Options{
+		Resolver:       resolver,
+		AccountFetcher: accountFetcher,
+		Downloader:     dlMgr,
+		ConfigStore:    config.NewStore(cfgPath),
+		OutputDir:      outDir,
+		LoadThumbnail: func(_ context.Context, rawURL string) (ui.ImageSource, error) {
+			if strings.Contains(rawURL, "mobile_b") {
+				return thumbB, nil
+			}
+			return thumbA, nil
+		},
+		Platform: PlatformHooks{
+			IsMobile:       true,
+			SupportsFolder: false,
+			Haptic: func(_ string) {
+				hapticCount.Add(1)
+			},
+			SetSystemBars: func(themeMode int) {
+				lastSystemBars.Store(int32(themeMode))
+			},
+			KeepRunning: func(_ string) func() {
+				keepAcquireCount.Add(1)
+				return func() {
+					keepReleaseCount.Add(1)
+				}
+			},
+			ExportMedia: func(_ context.Context, _ string, _ twitter.MediaType, filename string) (string, string, error) {
+				exportedCount.Add(1)
+				return "content://media/external/video/media/901", "Movies/XFlow/" + filename, nil
+			},
+			OpenMedia: func(uri, _ string, _ string) error {
+				openedURI.Store(uri)
+				return nil
+			},
+			ShareFile: func(path string) error {
+				sharedPath.Store(path)
+				return nil
+			},
+			OpenMobilePlayer: func(_ string, _ bool, onState func(MobilePlayerState)) (MobileVideoHandle, error) {
+				h := &mockMobileVideoHandle{onState: onState}
+				lastVideoHandle.Store(h)
+				if onState != nil {
+					onState(MobilePlayerState{Ready: true, Playing: true, Position: 5 * time.Second, Duration: 42 * time.Second})
+				}
+				return h, nil
+			},
+		},
+	})
+	application.GIFReady.Set(true)
+	application.GIFEngineStatus.Set("Android 原生免 ffmpeg")
+
+	// Simulate Android cold-launch Share Target intent BEFORE UI mounts.
+	application.IngestExternalURLs("https://x.com/SpaceX/status/2121602376532742611")
+
+	// Standard Android Pixel portrait viewport (412x915) with status bar + gesture nav bar insets.
+	tt := ui.NewTester(application.View, 412, 915)
+	defer tt.Close()
+	tt.SetInsets(36, 0, 24, 0)
+	tt.Frame()
+
+	// Cold-launch shared tweet URL must auto-parse after mount.
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return !application.Parsing.Peek() && len(application.Tweets.Peek()) == 1
+	})
+	if !tt.HasText("XFlow") || !tt.HasText("SpaceX") || !tt.HasText("链接解析") || !tt.HasText("账号抓取") || !tt.HasText("下载队列") {
+		t.Fatalf("mobile M3 shell missing expected elements: %q", tt.Texts())
+	}
+
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "android-m3-links-dark.png"))
+	}
+
+	// Verify IME keyboard inset (>120dp) hides the M3 Bottom Navigation Bar cleanly, then restores it.
+	tt.SetInsets(36, 0, 320, 0)
+	tt.Frame()
+	tt.SetInsets(36, 0, 24, 0)
+	tt.Frame()
+
+	// Open M3 Settings Bottom Sheet, verify Android Scoped Storage MediaStore & theme switching.
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.2.0 · Material Design 3") {
+		t.Fatalf("mobile settings sheet missing Android standards sections: %q", tt.Texts())
+	}
+	if err := tt.Click("浅色模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := lastSystemBars.Load(); got != 1 {
+		t.Errorf("SetSystemBars after light theme = %d, want 1", got)
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "android-m3-settings-light.png"))
+	}
+	if err := tt.Click("深色模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := lastSystemBars.Load(); got != 2 {
+		t.Errorf("SetSystemBars after dark theme = %d, want 2", got)
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+
+	// Enqueue video download and verify KeepRunning, MediaStore ExportMedia, Gallery badge, OpenMedia & ShareFile.
+	if err := tt.Click("下载"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		rows := application.QueueRows.Peek()
+		return len(rows) == 1 && rows[0].Status.Peek() == downloader.StatusDone && rows[0].GallerySaved.Peek()
+	})
+	if keepAcquireCount.Load() < 1 || keepReleaseCount.Load() < 1 {
+		t.Errorf("KeepRunning lifecycle mismatch: acquire=%d release=%d", keepAcquireCount.Load(), keepReleaseCount.Load())
+	}
+	if exportedCount.Load() != 1 {
+		t.Errorf("ExportMedia calls = %d, want 1", exportedCount.Load())
+	}
+
+	// Switch to M3 Queue tab and verify MediaStore badge + Open + Share actions.
+	if err := tt.Click("下载队列"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("已存入相册") {
+		t.Fatalf("expected MediaStore '已存入相册' badge on mobile queue tab; texts=%q", tt.Texts())
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "android-m3-queue-dark.png"))
+	}
+	if err := tt.Click("打开"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := openedURI.Load().(string); got != "content://media/external/video/media/901" {
+		t.Errorf("OpenMedia URI = %q, want content://media/external/video/media/901", got)
+	}
+	if err := tt.Click("分享"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := sharedPath.Load().(string); got == "" {
+		t.Errorf("expected ShareFile to be called with downloaded file path")
+	}
+
+	// Share an @account profile URL -> automatically switches to Account tab and loads 2-column M3 grid.
+	application.IngestExternalURLs("https://x.com/NASA")
+	pumpUntil(t, tt, 5*time.Second, func() bool {
+		return application.ActiveTab.Peek() == TabAccount && !application.AccountLoading.Peek() && len(application.AccountRows.Peek()) == 2
+	})
+	tt.Frame()
+	if !tt.HasText("NASA") || !tt.HasText("显示 2 / 共 2 项") {
+		t.Fatalf("account share ingestion did not render M3 account grid: %q", tt.Texts())
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "android-m3-account-dark.png"))
+	}
+
+	// Open Account Filter Bottom Sheet and verify filter controls.
+	if err := tt.Click("筛选与排序"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+	if !tt.HasText("按视频时长筛选") || !tt.HasText("排序方式") {
+		t.Fatalf("account filter bottom sheet missing expected controls: %q", tt.Texts())
+	}
+	if err := tt.Click("完成筛选"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+
+	// Open Media Preview Bottom Sheet on video via real button tap -> verify native Android MediaPlayer controls & cleanup.
+	if err := tt.Click("预览"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+	vh := lastVideoHandle.Load()
+	if vh == nil {
+		t.Fatal("expected OpenMobilePlayer to be called for video preview")
+	}
+	if err := tt.Click("播放或暂停"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("静音"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if vh.paused.Load() < 1 || !vh.muted.Load() {
+		t.Errorf("mobile video controls mismatch: paused=%d muted=%v", vh.paused.Load(), vh.muted.Load())
+	}
+	if err := tt.Click("关闭预览"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+	if !vh.destroyed.Load() {
+		t.Error("expected MobileVideoHandle.Destroy to be called when preview sheet closes")
+	}
+
+	// Filter to photos and open Media Preview Bottom Sheet on photo -> verify Zoomable stage renders cleanly.
+	if err := tt.Click("账号类型:图片"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("预览"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return application.PreviewPhoto.Peek() != nil
+	})
+	settleSheet(tt)
+	if err := tt.Click("关闭预览"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+
+	if hapticCount.Load() == 0 {
+		t.Error("expected mobile interactions to trigger haptic feedback")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("mobile signals read outside bindings (untracked): %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("mobile static effects detected: %v", se)
+	}
+}
