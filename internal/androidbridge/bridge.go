@@ -9,12 +9,13 @@ type GalleryResult struct {
 	SavedToGallery bool   `json:"savedToGallery"`
 }
 
-// FrameExtractResult holds temporary PNG frame paths decoded by Android MediaMetadataRetriever.
+// FrameExtractResult holds temporary PNG frame paths decoded by Android MediaCodec / MediaMetadataRetriever.
 type FrameExtractResult struct {
-	Frames     []string `json:"frames"`
-	Width      int      `json:"width"`
-	Height     int      `json:"height"`
-	DurationMs int64    `json:"durationMs"`
+	Frames       []string `json:"frames"`
+	TimestampsMs []int64  `json:"timestampsMs,omitempty"`
+	Width        int      `json:"width"`
+	Height       int      `json:"height"`
+	DurationMs   int64    `json:"durationMs"`
 }
 
 // HasXAuthCookieString checks whether a raw HTTP Cookie header string contains both auth_token and ct0.

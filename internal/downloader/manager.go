@@ -474,6 +474,12 @@ func (m *Manager) runJob(ctx context.Context, entry *jobEntry, seq uint64) {
 		return
 	}
 
+	// Repair non-standard MP4 box headers (e.g. Twitter-vork ctts flags=0x000001 / iso5 brand)
+	// in place without altering file size so both Android GIF decoding and native MP4 gallery playback work.
+	if needGIFConvert || strings.EqualFold(filepath.Ext(downloadTarget), ".mp4") {
+		_, _ = gifconv.SanitizeMP4ForAndroid(downloadTarget)
+	}
+
 	if needGIFConvert {
 		entry.mu.Lock()
 		if entry.runSeq != seq {

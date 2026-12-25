@@ -28,6 +28,10 @@ func ConvertNative(ctx context.Context, inputMP4, outputGIF string, preset Prese
 		return copyFileAtomic(inputMP4, outputGIF)
 	}
 
+	// Repair non-standard MP4 headers (e.g. Twitter-vork ctts flags=0x000001 / iso5 major brand)
+	// before handing the file to Android's Stagefright MediaExtractor / MediaMetadataRetriever.
+	_, _ = SanitizeMP4ForAndroid(inputMP4)
+
 	fps, maxW := preset.params()
 	if fps <= 0 {
 		fps = 15
@@ -50,13 +54,14 @@ func ConvertNative(ctx context.Context, inputMP4, outputGIF string, preset Prese
 		return fmt.Errorf("未能从视频中解码出任何画面帧")
 	}
 
-	delayCs := int(math.Round(100.0 / float64(fps)))
-	if delayCs < 2 {
-		delayCs = 2
+	defaultDelayCs := int(math.Round(100.0 / float64(fps)))
+	if defaultDelayCs < 2 {
+		defaultDelayCs = 2
 	}
 
 	rgbaFrames := make([]*image.RGBA, 0, len(res.Frames))
-	for _, fp := range res.Frames {
+	keptTsMs := make([]int64, 0, len(res.Frames))
+	for i, fp := range res.Frames {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -78,12 +83,68 @@ func ConvertNative(ctx context.Context, inputMP4, outputGIF string, preset Prese
 			draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Src)
 			rgbaFrames = append(rgbaFrames, dst)
 		}
+		if i < len(res.TimestampsMs) {
+			keptTsMs = append(keptTsMs, res.TimestampsMs[i])
+		}
 	}
 
 	if len(rgbaFrames) == 0 {
 		return fmt.Errorf("读取 Android 解码帧失败")
 	}
-	return EncodeRGBAToGIF(ctx, rgbaFrames, delayCs, outputGIF)
+	delaysCs := computeFrameDelaysCs(len(rgbaFrames), keptTsMs, res.DurationMs, defaultDelayCs)
+	return EncodeRGBAToGIFWithDelays(ctx, rgbaFrames, delaysCs, outputGIF)
+}
+
+func computeFrameDelaysCs(n int, timestampsMs []int64, durationMs int64, fallbackCs int) []int {
+	if fallbackCs < 2 {
+		fallbackCs = 2
+	}
+	delays := make([]int, n)
+	avgCs := fallbackCs
+	if durationMs > 0 && n > 0 {
+		if d := int(math.Round(float64(durationMs) / float64(n) / 10.0)); d >= 2 && d <= 500 {
+			avgCs = d
+		}
+	}
+	if len(timestampsMs) == n && n >= 2 {
+		validDeltas := 0
+		for i := 0; i < n-1; i++ {
+			deltaMs := timestampsMs[i+1] - timestampsMs[i]
+			if deltaMs > 0 && deltaMs <= 5000 {
+				cs := int(math.Round(float64(deltaMs) / 10.0))
+				if cs < 2 {
+					cs = 2
+				}
+				delays[i] = cs
+				validDeltas++
+			}
+		}
+		if validDeltas > 0 {
+			// Fill any missing entries (including the final frame) from remaining duration or neighbor average.
+			lastCs := avgCs
+			if durationMs > timestampsMs[n-1] {
+				if rem := int(math.Round(float64(durationMs-timestampsMs[n-1]) / 10.0)); rem >= 2 && rem <= 500 {
+					lastCs = rem
+				}
+			} else if delays[n-2] >= 2 {
+				lastCs = delays[n-2]
+			}
+			for i := range delays {
+				if delays[i] < 2 {
+					if i == n-1 {
+						delays[i] = lastCs
+					} else {
+						delays[i] = avgCs
+					}
+				}
+			}
+			return delays
+		}
+	}
+	for i := range delays {
+		delays[i] = avgCs
+	}
+	return delays
 }
 
 func isRawGIFFile(path string) bool {

@@ -1625,12 +1625,11 @@ func (a *App) mobileQueueItemCard(row *QueueRow) {
 
 		ui.Text(row.DetailText).Style(
 			s.FontSize(12),
-			s.MaxLines(2),
 			s.Dynamic(func() s.Attr {
 				if row.Status.Get() == downloader.StatusFailed {
-					return s.TextColor(colorErrFg)
+					return s.Of(s.TextColor(colorErrFg), s.MaxLines(4))
 				}
-				return s.TextColor(s.Palette.TextMuted)
+				return s.Of(s.TextColor(s.Palette.TextMuted), s.MaxLines(2))
 			}),
 		)
 
@@ -1929,7 +1928,7 @@ func (a *App) mobileSettingsSheet() {
 					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(4, 16)).Children(func() {
-						ui.Text("XFlow v2.2.0 · Material Design 3").Style(styleMetaText)
+						ui.Text("XFlow v2.2.1 · Material Design 3").Style(styleMetaText)
 					})
 				})
 			})

@@ -2,7 +2,7 @@
   "name": "XFlow",
   "slug": "twitter-downloader",
   "identifier": "run.mygo.twitterdownloader",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "icon": "resources/icon.png",
   "out": "build",
   "urlSchemes": ["xflow"],

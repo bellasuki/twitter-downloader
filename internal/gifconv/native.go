@@ -132,11 +132,31 @@ func YUVToRGBA(src *ui.YUVImage) *image.RGBA {
 // EncodeRGBAToGIF builds a shared 255-color adaptive median-cut palette across all frames,
 // applies Floyd-Steinberg dithering + delta-frame bounding-box cropping, and writes outputGIF atomically.
 func EncodeRGBAToGIF(ctx context.Context, frames []*image.RGBA, delayCs int, outputGIF string) error {
+	delays := make([]int, len(frames))
+	for i := range delays {
+		delays[i] = delayCs
+	}
+	return EncodeRGBAToGIFWithDelays(ctx, frames, delays, outputGIF)
+}
+
+// EncodeRGBAToGIFWithDelays is like EncodeRGBAToGIF but applies per-frame centisecond delays
+// (e.g. from decoded MP4 presentation timestamps) to preserve exact animation cadence.
+func EncodeRGBAToGIFWithDelays(ctx context.Context, frames []*image.RGBA, delaysCs []int, outputGIF string) error {
 	if len(frames) == 0 {
 		return fmt.Errorf("没有可编码的画面帧")
 	}
 	if err := os.MkdirAll(filepath.Dir(outputGIF), 0o755); err != nil {
 		return fmt.Errorf("创建输出目录失败: %w", err)
+	}
+
+	frameDelay := func(i int) int {
+		if i < len(delaysCs) && delaysCs[i] >= 2 {
+			return delaysCs[i]
+		}
+		if len(delaysCs) > 0 && delaysCs[len(delaysCs)-1] >= 2 {
+			return delaysCs[len(delaysCs)-1]
+		}
+		return 7
 	}
 
 	bounds := frames[0].Bounds()
@@ -180,7 +200,7 @@ func EncodeRGBAToGIF(ctx context.Context, frames []*image.RGBA, delayCs int, out
 	f0 := image.NewPaletted(image.Rect(0, 0, w, h), fullPal)
 	copy(f0.Pix, quantized[0].Pix)
 	out.Image[0] = f0
-	out.Delay[0] = delayCs
+	out.Delay[0] = frameDelay(0)
 	out.Disposal[0] = gif.DisposalNone
 
 	prevPix := quantized[0].Pix
@@ -217,7 +237,7 @@ func EncodeRGBAToGIF(ctx context.Context, frames []*image.RGBA, delayCs int, out
 			tiny := image.NewPaletted(image.Rect(0, 0, 1, 1), fullPal)
 			tiny.Pix[0] = transparentIdx
 			out.Image[i] = tiny
-			out.Delay[i] = delayCs
+			out.Delay[i] = frameDelay(i)
 			out.Disposal[i] = gif.DisposalNone
 			continue
 		}
@@ -237,7 +257,7 @@ func EncodeRGBAToGIF(ctx context.Context, frames []*image.RGBA, delayCs int, out
 			}
 		}
 		out.Image[i] = delta
-		out.Delay[i] = delayCs
+		out.Delay[i] = frameDelay(i)
 		out.Disposal[i] = gif.DisposalNone
 		prevPix = curPix
 	}
