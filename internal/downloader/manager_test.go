@@ -37,8 +37,20 @@ func TestBuildFilename(t *testing.T) {
 		Container:    "mp4",
 		ConvertToGIF: true,
 	})
-	if gifGot != "NASA_12345_1_gif.gif" {
+	if gifGot != "NASA_12345_1.gif" {
 		t.Fatalf("BuildFilename gif = %q", gifGot)
+	}
+
+	gifMP4Got := BuildFilename(Request{
+		AuthorHandle: "NASA",
+		TweetID:      "12345",
+		MediaIndex:   1,
+		MediaType:    twitter.MediaGIF,
+		Container:    "mp4",
+		ConvertToGIF: false,
+	})
+	if gifMP4Got != "NASA_12345_1_gif.mp4" {
+		t.Fatalf("BuildFilename gif mp4 = %q", gifMP4Got)
 	}
 }
 

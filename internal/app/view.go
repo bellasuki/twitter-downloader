@@ -78,18 +78,32 @@ func (a *App) View() {
 		return a.IsMobile() || c.Size().Get().Width < 780
 	})
 
-	ui.Column().Style(
-		styleRoot,
-		s.Dynamic(func() s.Attr {
-			if isMobileUI.Get() {
-				// Edge-to-edge on Android/mobile: mobileTopBar and mobileBottomNavBar absorb
-				// top/bottom system bar insets seamlessly with their own surface color.
-				return s.Padding(0)
-			}
-			insets := c.SafeArea().Get()
-			return s.Padding(insets.Top, insets.Right, insets.Bottom, insets.Left)
-		}),
-	).Children(func() {
+	// Place Toasts/Snackbars per Material Design 3 guidelines: above the mobile Bottom Navigation Bar
+	// (or above the IME keyboard when open) so notifications never cover navigation destinations.
+	safe := c.SafeArea()
+	ui.ToastViewport(func(v ui.Element) {
+		v.Style(
+			s.Position(s.Absolute),
+			s.Left(14),
+			s.Right(14),
+			s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				if !isMobileUI.Get() {
+					return s.Bottom(20)
+				}
+				b := safe.Get().Bottom
+				if b > mobileKeyboardInsetThreshold {
+					return s.Bottom(b + 14)
+				}
+				return s.Bottom(b + 80)
+			}),
+			ui.Animate(trM3Bar),
+		)
+	})
+
+	// MyGo's engine root automatically pads the window inside SafeArea (status bar, cutout,
+	// gesture bar, and IME keyboard), so our root container stays at Padding(0) to avoid double insets.
+	ui.Column().Style(styleRoot).Children(func() {
 		ui.Show(isMobileUI, func() {
 			a.mobileShell()
 		}, func() {

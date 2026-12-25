@@ -1972,9 +1972,30 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 		saveScreenshot(t, tt, filepath.Join(dumpDir, "android-m3-links-dark.png"))
 	}
 
-	// Verify IME keyboard inset (>120dp) hides the M3 Bottom Navigation Bar cleanly, then restores it.
+	// Regression check (Photo 1): TopBar must start right below the 36dp status bar (no double SafeArea padding).
+	topRect, ok := tt.Find("mobile-topbar")
+	if !ok {
+		t.Fatal("mobile-topbar not found")
+	}
+	if topRect.Y < 35 || topRect.Y > 37 || topRect.H > 58 {
+		t.Fatalf("unexpected mobile-topbar bounds %+v (want Y==36, H<=58; double top inset regression)", topRect)
+	}
+
+	// Regression check (Photo 2): When Android soft keyboard opens (bottom=320dp), BottomBar hides and
+	// mobile-body must fill 100% of space between topbar and keyboard (no double IME padding).
 	tt.SetInsets(36, 0, 320, 0)
 	tt.Frame()
+	bodyRect, ok := tt.Find("mobile-body")
+	if !ok {
+		t.Fatal("mobile-body not found with keyboard open")
+	}
+	wantMinBodyH := float32(915-36-320) - topRect.H - 4
+	if bodyRect.H < wantMinBodyH {
+		t.Fatalf("mobile-body height with keyboard open = %.1f, want >= %.1f (double keyboard inset regression)", bodyRect.H, wantMinBodyH)
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, tt, filepath.Join(dumpDir, "android-m3-keyboard-open.png"))
+	}
 	tt.SetInsets(36, 0, 24, 0)
 	tt.Frame()
 

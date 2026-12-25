@@ -3,6 +3,14 @@ package dev.mygo
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.media.Image
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -239,6 +247,14 @@ class XFlowAndroidPlugin : MyGoPlugin {
         }
     }
 
+    private data class DecodedFrames(
+        val paths: List<String>,
+        val width: Int,
+        val height: Int,
+        val durationMs: Long,
+        val note: String = ""
+    )
+
     private fun handleExtractFrames(args: JSONObject, reply: PluginReply) {
         val inputPath = args.optString("inputPath").trim()
         val outDirPath = args.optString("outDir").trim()
@@ -252,85 +268,371 @@ class XFlowAndroidPlugin : MyGoPlugin {
         }
 
         ioPool.execute {
-            val retriever = MediaMetadataRetriever()
             try {
+                val inputFile = File(inputPath)
+                if (!inputFile.exists() || inputFile.length() == 0L) {
+                    reply.failure(PluginFailure("InvalidInput", "source video file missing or empty"))
+                    return@execute
+                }
                 val outDir = File(outDirPath).apply { mkdirs() }
-                retriever.setDataSource(inputPath)
+                val diagnostics = ArrayList<String>()
 
-                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                var srcW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                var srcH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                if (rot == 90 || rot == 270) {
-                    val tmp = srcW
-                    srcW = srcH
-                    srcH = tmp
+                // Tier 1: Fast linear MediaExtractor + default MediaCodec (YUV_420_888 with cropRect).
+                var decoded = runCatching {
+                    decodeWithMediaCodec(inputFile, outDir, fps, maxWidth, maxFrames, preferSoftware = false)
+                }.onFailure { e ->
+                    diagnostics.add("codec-hw:${e.javaClass.simpleName}:${e.message}")
+                    cleanDirFiles(outDir)
+                }.getOrNull()
+
+                // Tier 2: Explicit Google software decoder (c2.android.* / OMX.google.*) for quirky H.264 streams.
+                if (decoded == null || decoded.paths.isEmpty()) {
+                    cleanDirFiles(outDir)
+                    decoded = runCatching {
+                        decodeWithMediaCodec(inputFile, outDir, fps, maxWidth, maxFrames, preferSoftware = true)
+                    }.onFailure { e ->
+                        diagnostics.add("codec-sw:${e.javaClass.simpleName}:${e.message}")
+                        cleanDirFiles(outDir)
+                    }.getOrNull()
                 }
 
-                var dstW = srcW
-                var dstH = srcH
-                if (dstW <= 0 || dstH <= 0) {
-                    dstW = maxWidth
-                    dstH = maxWidth
-                } else if (dstW > maxWidth) {
-                    dstH = ((dstH.toLong() * maxWidth.toLong()) / dstW.toLong()).toInt().coerceAtLeast(2)
-                    dstW = maxWidth
+                // Tier 3: FD-based MediaMetadataRetriever using unscaled getFrameAtTime + API 28 getFrameAtIndex.
+                if (decoded == null || decoded.paths.isEmpty()) {
+                    cleanDirFiles(outDir)
+                    decoded = runCatching {
+                        decodeWithMetadataRetriever(inputFile, outDir, fps, maxWidth, maxFrames)
+                    }.onFailure { e ->
+                        diagnostics.add("retriever:${e.javaClass.simpleName}:${e.message}")
+                        cleanDirFiles(outDir)
+                    }.getOrNull()
                 }
-                if (dstW % 2 != 0) dstW = (dstW - 1).coerceAtLeast(2)
-                if (dstH % 2 != 0) dstH = (dstH - 1).coerceAtLeast(2)
 
-                val effDurMs = if (durationMs > 0L) durationMs else 6000L
-                val stepUs = (1_000_000L / fps.toLong()).coerceAtLeast(33_333L)
-                val maxTimeUs = effDurMs * 1000L
+                if (decoded == null || decoded.paths.isEmpty()) {
+                    val diagMsg = diagnostics.joinToString("; ").ifEmpty { "0 frames decoded (${inputFile.length()} bytes)" }
+                    reply.failure(PluginFailure("DecodeEmpty", diagMsg))
+                    return@execute
+                }
+
                 val framePaths = JSONArray()
-
-                var idx = 0
-                var tUs = 0L
-                while (tUs < maxTimeUs && idx < maxFrames) {
-                    val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, dstW, dstH)
-                            ?: retriever.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, dstW, dstH)
-                    } else {
-                        val raw = retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                            ?: retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        if (raw != null && (raw.width > dstW || raw.height > dstH)) {
-                            val scaled = Bitmap.createScaledBitmap(raw, dstW, dstH, true)
-                            if (scaled !== raw) raw.recycle()
-                            scaled
-                        } else {
-                            raw
-                        }
-                    }
-
-                    if (bmp != null) {
-                        val outFile = File(outDir, String.format("f_%04d.png", idx))
-                        FileOutputStream(outFile).use { fos ->
-                            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
-                        }
-                        dstW = bmp.width
-                        dstH = bmp.height
-                        bmp.recycle()
-                        framePaths.put(outFile.absolutePath)
-                        idx++
-                    } else if (idx > 0 && tUs > 1_000_000L) {
-                        break
-                    }
-                    tUs += stepUs
-                }
-
+                for (p in decoded.paths) framePaths.put(p)
                 reply.success(
                     JSONObject()
                         .put("frames", framePaths)
-                        .put("width", dstW)
-                        .put("height", dstH)
-                        .put("durationMs", durationMs)
+                        .put("width", decoded.width)
+                        .put("height", decoded.height)
+                        .put("durationMs", decoded.durationMs)
                 )
             } catch (e: Exception) {
                 reply.failure(PluginFailure("DecodeFailed", e.message ?: e.toString()))
-            } finally {
-                runCatching { retriever.release() }
             }
         }
+    }
+
+    private fun cleanDirFiles(dir: File) {
+        dir.listFiles()?.forEach { runCatching { it.delete() } }
+    }
+
+    private fun findSoftwareDecoderName(mime: String): String? {
+        val list = MediaCodecList(MediaCodecList.ALL_CODECS)
+        var fallback: String? = null
+        for (info in list.codecInfos) {
+            if (info.isEncoder) continue
+            if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+            val name = info.name
+            if (name.startsWith("c2.android.", ignoreCase = true)) return name
+            if (name.startsWith("OMX.google.", ignoreCase = true) && fallback == null) fallback = name
+        }
+        return fallback
+    }
+
+    private fun decodeWithMediaCodec(
+        inputFile: File,
+        outDir: File,
+        fps: Int,
+        maxWidth: Int,
+        maxFrames: Int,
+        preferSoftware: Boolean
+    ): DecodedFrames {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        var fis: FileInputStream? = null
+        try {
+            fis = FileInputStream(inputFile)
+            extractor.setDataSource(fis.fd)
+
+            var trackIdx = -1
+            var trackFormat: MediaFormat? = null
+            var mime = ""
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val m = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (m.startsWith("video/")) {
+                    trackIdx = i
+                    trackFormat = fmt
+                    mime = m
+                    break
+                }
+            }
+            if (trackIdx < 0 || trackFormat == null) {
+                throw IllegalStateException("no video track found")
+            }
+            extractor.selectTrack(trackIdx)
+
+            val rotation = if (trackFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                trackFormat.getInteger(MediaFormat.KEY_ROTATION)
+            } else {
+                0
+            }
+            val durationMs = if (trackFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                trackFormat.getLong(MediaFormat.KEY_DURATION) / 1000L
+            } else {
+                0L
+            }
+
+            trackFormat.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+            )
+
+            codec = if (preferSoftware) {
+                val swName = findSoftwareDecoderName(mime)
+                    ?: throw IllegalStateException("no software decoder for $mime")
+                MediaCodec.createByCodecName(swName)
+            } else {
+                MediaCodec.createDecoderByType(mime)
+            }
+            codec.configure(trackFormat, null, null, 0)
+            codec.start()
+
+            val stepUs = (1_000_000L / fps.toLong()).coerceAtLeast(33_333L)
+            val info = MediaCodec.BufferInfo()
+            val savedPaths = ArrayList<String>()
+            var lastSavedPtsUs = Long.MIN_VALUE
+            var outW = 0
+            var outH = 0
+            var inputDone = false
+            var outputDone = false
+            var idleLoops = 0
+
+            while (!outputDone && savedPaths.size < maxFrames && idleLoops < 300) {
+                var progressed = false
+
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        progressed = true
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
+                            val flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                                MediaCodec.BUFFER_FLAG_KEY_FRAME
+                            } else {
+                                0
+                            }
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, flags)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
+                if (outIdx >= 0) {
+                    progressed = true
+                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    try {
+                        if (info.size > 0 && savedPaths.size < maxFrames) {
+                            val pts = info.presentationTimeUs
+                            if (lastSavedPtsUs == Long.MIN_VALUE || pts <= lastSavedPtsUs || pts - lastSavedPtsUs >= stepUs - 5_000L) {
+                                val image = codec.getOutputImage(outIdx)
+                                if (image != null) {
+                                    try {
+                                        val rawBmp = yuvImageToBitmap(image)
+                                        val finalBmp = transformAndScaleBitmap(rawBmp, rotation, maxWidth)
+                                        val outFile = File(outDir, String.format("f_%04d.png", savedPaths.size))
+                                        FileOutputStream(outFile).use { fos ->
+                                            finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                                        }
+                                        outW = finalBmp.width
+                                        outH = finalBmp.height
+                                        finalBmp.recycle()
+                                        savedPaths.add(outFile.absolutePath)
+                                        lastSavedPtsUs = pts
+                                    } finally {
+                                        image.close()
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        codec.releaseOutputBuffer(outIdx, false)
+                    }
+                    if (isEos) outputDone = true
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    progressed = true
+                }
+
+                if (progressed) {
+                    idleLoops = 0
+                } else {
+                    idleLoops++
+                }
+            }
+
+            return DecodedFrames(savedPaths, outW, outH, durationMs)
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+            runCatching { fis?.close() }
+        }
+    }
+
+    private fun decodeWithMetadataRetriever(
+        inputFile: File,
+        outDir: File,
+        fps: Int,
+        maxWidth: Int,
+        maxFrames: Int
+    ): DecodedFrames {
+        val retriever = MediaMetadataRetriever()
+        var fis: FileInputStream? = null
+        try {
+            fis = FileInputStream(inputFile)
+            retriever.setDataSource(fis.fd)
+
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val effDurMs = if (durationMs > 0L) durationMs else 6000L
+            val stepUs = (1_000_000L / fps.toLong()).coerceAtLeast(33_333L)
+            val maxTimeUs = effDurMs * 1000L
+            val savedPaths = ArrayList<String>()
+            var outW = 0
+            var outH = 0
+
+            var tUs = 0L
+            while (tUs < maxTimeUs && savedPaths.size < maxFrames) {
+                val raw = retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: if (savedPaths.isEmpty()) retriever.getFrameAtTime(-1L) else null
+                if (raw != null) {
+                    val finalBmp = transformAndScaleBitmap(raw, 0, maxWidth)
+                    val outFile = File(outDir, String.format("f_%04d.png", savedPaths.size))
+                    FileOutputStream(outFile).use { fos ->
+                        finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    }
+                    outW = finalBmp.width
+                    outH = finalBmp.height
+                    finalBmp.recycle()
+                    savedPaths.add(outFile.absolutePath)
+                } else if (savedPaths.isNotEmpty() && tUs > 1_000_000L) {
+                    break
+                }
+                tUs += stepUs
+            }
+
+            // API 28+ sequential frame index fallback when timestamp seeks return null.
+            if (savedPaths.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val totalFrames = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull() ?: 60
+                val limit = totalFrames.coerceIn(1, maxFrames)
+                for (i in 0 until limit) {
+                    val raw = runCatching { retriever.getFrameAtIndex(i) }.getOrNull() ?: break
+                    val finalBmp = transformAndScaleBitmap(raw, 0, maxWidth)
+                    val outFile = File(outDir, String.format("f_%04d.png", savedPaths.size))
+                    FileOutputStream(outFile).use { fos ->
+                        finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    }
+                    outW = finalBmp.width
+                    outH = finalBmp.height
+                    finalBmp.recycle()
+                    savedPaths.add(outFile.absolutePath)
+                }
+            }
+
+            return DecodedFrames(savedPaths, outW, outH, durationMs)
+        } finally {
+            runCatching { retriever.release() }
+            runCatching { fis?.close() }
+        }
+    }
+
+    private fun yuvImageToBitmap(image: Image): Bitmap {
+        val crop = image.cropRect
+        val width = crop.width().coerceAtLeast(1)
+        val height = crop.height().coerceAtLeast(1)
+        if (image.format != ImageFormat.YUV_420_888 || image.planes.size < 3) {
+            throw IllegalStateException("unsupported image format ${image.format}")
+        }
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+
+        val yBuf = yPlane.buffer
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+
+        val yRowStride = yPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
+        val uRowStride = uPlane.rowStride
+        val uPixelStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixelStride = vPlane.pixelStride
+
+        val yCap = yBuf.limit()
+        val uCap = uBuf.limit()
+        val vCap = vBuf.limit()
+        val argb = IntArray(width * height)
+
+        var outPos = 0
+        for (row in 0 until height) {
+            val srcRow = crop.top + row
+            val uvRow = srcRow shr 1
+            val yRowOffset = srcRow * yRowStride
+            val uRowOffset = uvRow * uRowStride
+            val vRowOffset = uvRow * vRowStride
+            for (col in 0 until width) {
+                val srcCol = crop.left + col
+                val uvCol = srcCol shr 1
+                val yIdx = yRowOffset + srcCol * yPixelStride
+                val uIdx = uRowOffset + uvCol * uPixelStride
+                val vIdx = vRowOffset + uvCol * vPixelStride
+
+                val yVal = if (yIdx in 0 until yCap) (yBuf.get(yIdx).toInt() and 0xFF) else 0
+                val uVal = if (uIdx in 0 until uCap) (uBuf.get(uIdx).toInt() and 0xFF) - 128 else 0
+                val vVal = if (vIdx in 0 until vCap) (vBuf.get(vIdx).toInt() and 0xFF) - 128 else 0
+
+                val c = (yVal - 16).coerceAtLeast(0)
+                var r = (298 * c + 409 * vVal + 128) shr 8
+                var g = (298 * c - 100 * uVal - 208 * vVal + 128) shr 8
+                var b = (298 * c + 516 * uVal + 128) shr 8
+                if (r < 0) r = 0 else if (r > 255) r = 255
+                if (g < 0) g = 0 else if (g > 255) g = 255
+                if (b < 0) b = 0 else if (b > 255) b = 255
+
+                argb[outPos++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return Bitmap.createBitmap(argb, width, height, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun transformAndScaleBitmap(raw: Bitmap, rotation: Int, maxWidth: Int): Bitmap {
+        var cur = raw
+        if (rotation != 0) {
+            val m = Matrix().apply { postRotate(rotation.toFloat()) }
+            val rotated = Bitmap.createBitmap(cur, 0, 0, cur.width, cur.height, m, true)
+            if (rotated !== cur) cur.recycle()
+            cur = rotated
+        }
+        if (cur.width > maxWidth && maxWidth > 0) {
+            val dstW = maxWidth
+            val dstH = ((cur.height.toLong() * dstW.toLong()) / cur.width.toLong()).toInt().coerceAtLeast(2)
+            val scaled = Bitmap.createScaledBitmap(cur, dstW, dstH, true)
+            if (scaled !== cur) cur.recycle()
+            cur = scaled
+        }
+        return cur
     }
 
     private fun handleHasXCookies(reply: PluginReply) {

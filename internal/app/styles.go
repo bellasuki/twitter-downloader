@@ -7,6 +7,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// m3NavIndicatorMatch pairs the sliding Material 3 bottom navigation active pill across destinations.
+type m3NavIndicatorMatch struct{}
+
 // GPU-accelerated spring transitions shared across the entire UI.
 var (
 	trMicro = &ui.Transition{
@@ -21,6 +24,43 @@ var (
 	}
 	trModal = &ui.Transition{
 		Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.14}},
+	}
+
+	// Material Design 3 mobile expressive spring choreography.
+	trM3Press = &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{Duration: 190 * time.Millisecond, Bounce: 0.18},
+			Oklab:  true,
+		},
+	}
+	trM3Pop = &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.30},
+			Oklab:  true,
+		},
+	}
+	trM3NavPill = &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.22},
+			Oklab:  true,
+		},
+		Match: m3NavIndicatorMatch{},
+	}
+	trM3Screen = &ui.Transition{
+		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.05}},
+		ExitDuration: 110 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+	}
+	trM3Card = &ui.Transition{
+		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.12}, Oklab: true},
+		Position:     true,
+		ExitDuration: 150 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+	}
+	trM3Bar = &ui.Transition{
+		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.10}},
+		ExitDuration: 130 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
 	}
 )
 
@@ -452,9 +492,10 @@ var (
 		s.Gap(12),
 	)
 
-	// Material Design 3 (M3) Android mobile tokens: 48dp touch targets, tonal surfaces, pill buttons.
+	// Material Design 3 (M3) Android mobile tokens: 48dp touch targets, tonal surfaces, tactile springs.
 	styleM3TopBar = s.Of(
 		s.Width(s.Fill),
+		s.Position(s.Relative),
 		s.Background(colorTitleBar),
 		s.BorderWidth(0, 0, 1, 0),
 		s.BorderColor(colorBorder),
@@ -463,6 +504,7 @@ var (
 
 	styleM3BottomBar = s.Of(
 		s.Width(s.Fill),
+		s.Position(s.Relative),
 		s.Background(colorTitleBar),
 		s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(colorBorder),
@@ -478,6 +520,9 @@ var (
 		s.BorderColor(colorBorder),
 		s.Shadow(shadowSoft),
 		s.Gap(12),
+		s.Enter(s.Opacity(0), s.Y(14), s.Scale(0.98)),
+		s.Exit(s.Opacity(0), s.Y(-8), s.Scale(0.97)),
+		ui.Animate(trM3Card),
 	)
 
 	styleM3TonalCard = s.Of(
@@ -488,19 +533,22 @@ var (
 		s.BorderWidth(1),
 		s.BorderColor(colorBorder),
 		s.Gap(10),
+		s.Enter(s.Opacity(0), s.Y(12), s.Scale(0.98)),
+		ui.Animate(trM3Card),
 	)
 
 	styleM3SearchBar = s.Of(
 		s.Width(s.Fill),
-		s.MinHeight(52),
+		s.MinHeight(50),
 		s.Padding(4, 6, 4, 14),
-		s.Radius(26),
+		s.Radius(25),
 		s.Background(colorCard),
 		s.BorderWidth(1),
 		s.BorderColor(colorBorder),
 		s.Shadow(shadowSoft),
 		s.Align(s.Center),
 		s.Gap(8),
+		ui.Animate(trM3Press),
 	)
 
 	styleM3IconBtn48 = s.Of(
@@ -513,8 +561,8 @@ var (
 		s.Justify(s.Center),
 		s.TextColor(s.Palette.Text),
 		s.Cursor(s.CursorPointer),
-		s.Pressed(s.Scale(0.95)),
-		ui.Animate(trMicro),
+		s.Pressed(s.Scale(0.90), s.Background(colorSubtle)),
+		ui.Animate(trM3Press),
 	)
 
 	styleM3FilledBtn = s.Of(
@@ -531,9 +579,10 @@ var (
 		s.FontSize(14),
 		s.FontWeight(s.Semibold),
 		s.Cursor(s.CursorPointer),
-		s.Pressed(s.Scale(0.98)),
+		s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -2, Color: s.RGBA(29, 155, 240, 0.34)}),
+		s.Pressed(s.Scale(0.95), s.Background(colorBrandBgHover)),
 		s.Disabled(s.Opacity(0.42)),
-		ui.Animate(trMicro),
+		ui.Animate(trM3Press),
 	)
 
 	styleM3TonalBtn = s.Of(
@@ -550,9 +599,9 @@ var (
 		s.FontSize(13),
 		s.FontWeight(s.Semibold),
 		s.Cursor(s.CursorPointer),
-		s.Pressed(s.Scale(0.98)),
+		s.Pressed(s.Scale(0.94)),
 		s.Disabled(s.Opacity(0.42)),
-		ui.Animate(trMicro),
+		ui.Animate(trM3Press),
 	)
 
 	styleM3OutlinedBtn = s.Of(
@@ -571,9 +620,9 @@ var (
 		s.FontSize(13),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
-		s.Pressed(s.Scale(0.98)),
+		s.Pressed(s.Scale(0.94), s.Background(colorSubtle)),
 		s.Disabled(s.Opacity(0.42)),
-		ui.Animate(trMicro),
+		ui.Animate(trM3Press),
 	)
 
 	styleM3FilterChip = s.Of(
@@ -592,7 +641,8 @@ var (
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
-		ui.Animate(trMicro),
+		s.Pressed(s.Scale(0.93)),
+		ui.Animate(trM3Press),
 	)
 
 	styleM3FilterChipActive = s.Of(
@@ -613,6 +663,7 @@ var (
 		s.BorderColor(colorBorder),
 		s.Justify(s.SpaceBetween),
 		s.Gap(6),
+		ui.Animate(trM3Press),
 	)
 
 	styleM3QueueCard = s.Of(
@@ -623,7 +674,8 @@ var (
 		s.BorderWidth(1),
 		s.BorderColor(colorBorder),
 		s.Gap(10),
-		s.Enter(s.Opacity(0), s.Y(8)),
-		ui.Animate(trCard),
+		s.Enter(s.Opacity(0), s.Y(16), s.Scale(0.97)),
+		s.Exit(s.Opacity(0), s.X(36)),
+		ui.Animate(trM3Card),
 	)
 )

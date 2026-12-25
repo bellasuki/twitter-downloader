@@ -3,23 +3,31 @@
 package gifconv
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
 	"image/draw"
 	"image/png"
+	"io"
 	"math"
 	"os"
 
 	"twitter-downloader/internal/androidbridge"
 )
 
-// Android uses MediaMetadataRetriever (hardware H.264/HEVC decoding) + pure-Go adaptive GIF encoding.
+// Android uses MediaCodec / MediaMetadataRetriever (hardware + software H.264/HEVC decoding)
+// + pure-Go adaptive GIF encoding.
 func nativeDecoderSupported() bool { return androidbridge.Available() }
 
-// ConvertNative decodes inputMP4 on Android via MediaMetadataRetriever (zero FFmpeg binary required)
+// ConvertNative decodes inputMP4 on Android via MediaCodec / MediaMetadataRetriever (zero FFmpeg binary required)
 // and encodes a palette-optimized animated .gif in pure Go.
 func ConvertNative(ctx context.Context, inputMP4, outputGIF string, preset Preset) error {
+	// If the source file is already a valid GIF (GIF87a / GIF89a), copy it directly without re-encoding.
+	if isRawGIFFile(inputMP4) {
+		return copyFileAtomic(inputMP4, outputGIF)
+	}
+
 	fps, maxW := preset.params()
 	if fps <= 0 {
 		fps = 15
@@ -76,4 +84,41 @@ func ConvertNative(ctx context.Context, inputMP4, outputGIF string, preset Prese
 		return fmt.Errorf("读取 Android 解码帧失败")
 	}
 	return EncodeRGBAToGIF(ctx, rgbaFrames, delayCs, outputGIF)
+}
+
+func isRawGIFFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [6]byte
+	n, err := io.ReadFull(f, hdr[:])
+	if err != nil || n < 6 {
+		return false
+	}
+	return bytes.Equal(hdr[:], []byte("GIF89a")) || bytes.Equal(hdr[:], []byte("GIF87a"))
+}
+
+func copyFileAtomic(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }

@@ -693,7 +693,9 @@ func BuildFilename(req Request) string {
 		parts = append(parts, fmt.Sprintf("%d", req.MediaIndex))
 	}
 	if req.MediaType == twitter.MediaGIF {
-		parts = append(parts, "gif")
+		if ext != "gif" {
+			parts = append(parts, "gif")
+		}
 	} else if req.MediaType == twitter.MediaVideo {
 		if tag := sanitizeToken(req.QualityTag); tag != "" && tag != "orig" {
 			parts = append(parts, tag)

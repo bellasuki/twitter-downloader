@@ -20,40 +20,54 @@ import (
 const mobileKeyboardInsetThreshold float32 = 120
 
 // mobileShell renders the Google Material Design 3 (M3) edge-to-edge mobile UI:
-// - Edge-to-edge M3 Top App Bar (extends behind status bar / display cutout)
-// - Touch-optimized tab views with 48dp targets, Material Ink ripples, haptics, and pull-to-refresh
-// - M3 80dp Bottom Navigation Bar with active pill indicator, live queue badge, and IME keyboard auto-hide
+// - Edge-to-edge M3 Top App Bar (extends its background up behind the status bar without double padding)
+// - Fade-through animated tab views with 48dp touch targets, Material Ink ripples, spring press feedback & haptics
+// - M3 Bottom Navigation Bar with matched-geometry sliding active pill, bouncy queue badge, and IME auto-hide
 // - M3 Bottom Sheets (Settings, X Login, Account Filters, Media Preview with Android MediaPlayer & Zoomable photo)
 func (a *App) mobileShell() {
-	c := ui.Current()
-	safe := c.SafeArea()
-
 	a.mobileTopBar()
 
-	// Main tab content area: when the Android soft keyboard opens (safe.Bottom > 120),
-	// the bottom navigation bar hides and this container lifts above the IME inset.
-	ui.Box().Style(
+	// Main tab content area: MyGo's engine root already insets the window for system bars and
+	// the soft keyboard, so this container uses Padding(0) and fills 100% of available space above the IME.
+	ui.Box().Label("mobile-body").Style(
 		s.Width(s.Fill),
 		s.Grow(1),
 		s.MinHeight(0),
+		s.Position(s.Relative),
 		s.Overflow(s.Clip),
-		s.Dynamic(func() s.Attr {
-			insets := safe.Get()
-			pb := float32(0)
-			if insets.Bottom > mobileKeyboardInsetThreshold {
-				pb = insets.Bottom
-			}
-			return s.Padding(0, insets.Right, pb, insets.Left)
-		}),
 	).Children(func() {
 		ui.Show(func() bool { return a.ActiveTab.Get() == TabLinks }, func() {
-			a.mobileLinksTab()
+			ui.Box().Style(
+				s.Position(s.Absolute),
+				s.Insets(0),
+				s.Enter(s.Opacity(0), s.Y(14), s.Scale(0.985)),
+				s.Exit(s.Opacity(0), s.Y(-6)),
+				ui.Animate(trM3Screen),
+			).Children(func() {
+				a.mobileLinksTab()
+			})
 		})
 		ui.Show(func() bool { return a.ActiveTab.Get() == TabAccount }, func() {
-			a.mobileAccountTab()
+			ui.Box().Style(
+				s.Position(s.Absolute),
+				s.Insets(0),
+				s.Enter(s.Opacity(0), s.Y(14), s.Scale(0.985)),
+				s.Exit(s.Opacity(0), s.Y(-6)),
+				ui.Animate(trM3Screen),
+			).Children(func() {
+				a.mobileAccountTab()
+			})
 		})
 		ui.Show(func() bool { return a.ActiveTab.Get() == TabQueue }, func() {
-			a.mobileQueueTab()
+			ui.Box().Style(
+				s.Position(s.Absolute),
+				s.Insets(0),
+				s.Enter(s.Opacity(0), s.Y(14), s.Scale(0.985)),
+				s.Exit(s.Opacity(0), s.Y(-6)),
+				ui.Animate(trM3Screen),
+			).Children(func() {
+				a.mobileQueueTab()
+			})
 		})
 	})
 
@@ -66,22 +80,30 @@ func (a *App) mobileShell() {
 	a.mobilePreviewSheet()
 }
 
-// mobileTopBar renders an edge-to-edge Material Design 3 Small Top App Bar (64dp + status bar inset).
+// mobileTopBar renders an edge-to-edge Material Design 3 Small Top App Bar (54dp)
+// whose surface color extends seamlessly upward behind the Android status bar.
 func (a *App) mobileTopBar() {
 	c := ui.Current()
 	safe := c.SafeArea()
 
-	ui.Column().Style(
-		styleM3TopBar,
-		s.Dynamic(func() s.Attr {
-			insets := safe.Get()
-			return s.Padding(insets.Top, insets.Right, 0, insets.Left)
-		}),
-	).Children(func() {
+	ui.Column().Label("mobile-topbar").Style(styleM3TopBar).Children(func() {
+		// Edge-to-edge backdrop strip extending upward behind the system status bar / cutout.
+		ui.Box().Style(s.Dynamic(func() s.Attr {
+			in := safe.Get()
+			return s.Of(
+				s.Position(s.Absolute),
+				s.Left(-in.Left),
+				s.Right(-in.Right),
+				s.Bottom(s.Percent(100)),
+				s.Height(in.Top),
+				s.Background(colorTitleBar),
+			)
+		}))
+
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(60),
-			s.Padding(0, 8, 0, 14),
+			s.Height(54),
+			s.Padding(0, 6, 0, 14),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
 			s.Gap(8),
@@ -97,6 +119,7 @@ func (a *App) mobileTopBar() {
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Shrink(0),
+					s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Color: s.RGBA(29, 155, 240, 0.35)}),
 				).Children(func() {
 					ui.Icon(iconBrand).Style(s.Width(16), s.Height(16), s.TextColor(colorWhite))
 				})
@@ -117,13 +140,14 @@ func (a *App) mobileTopBar() {
 			})
 
 			// Trailing actions: X Login status pill + 48dp Settings icon button.
-			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Shrink(0)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Shrink(0)).Children(func() {
 				authBtn := ui.ButtonBase().
 					Label("X 账号登录").
 					Style(
-						s.MinHeight(40),
-						s.Padding(0, 12),
-						s.Radius(20),
+						s.MinHeight(38),
+						s.MaxWidth(158),
+						s.Padding(0, 11),
+						s.Radius(19),
 						s.Position(s.Relative),
 						s.Overflow(s.Clip),
 						s.Align(s.Center),
@@ -131,6 +155,8 @@ func (a *App) mobileTopBar() {
 						s.Gap(5),
 						s.BorderWidth(1),
 						s.Cursor(s.CursorPointer),
+						s.Pressed(s.Scale(0.93)),
+						ui.Animate(trM3Press),
 						s.Dynamic(func() s.Attr {
 							if a.AuthLoggedIn.Get() {
 								return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkFg), s.TextColor(colorOkFg))
@@ -144,17 +170,17 @@ func (a *App) mobileTopBar() {
 					}).
 					Children(func() {
 						ui.Show(a.AuthLoggedIn, func() {
-							ui.Icon(iconShieldCheck).Style(s.Width(14), s.Height(14))
+							ui.Icon(iconShieldCheck).Style(s.Width(14), s.Height(14), s.Shrink(0))
 						}, func() {
-							ui.Icon(iconLogin).Style(s.Width(14), s.Height(14))
+							ui.Icon(iconLogin).Style(s.Width(14), s.Height(14), s.Shrink(0))
 						})
-						ui.Text(a.AuthDisplayLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.MaxLines(1))
+						ui.Text(a.AuthDisplayLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.MaxLines(1), s.Shrink(1), s.Overflow(s.Clip))
 					})
 				mobile.Ink(authBtn)
 
 				settingsBtn := ui.ButtonBase().
 					Label("设置").
-					Style(styleM3IconBtn48).
+					Style(styleM3IconBtn48, s.Pressed(s.Scale(0.88), s.Rotate(24), s.Background(colorSubtle))).
 					OnClick(func() {
 						a.Haptic("light")
 						a.OpenSettings()
@@ -168,8 +194,8 @@ func (a *App) mobileTopBar() {
 	})
 }
 
-// mobileBottomNavBar renders the Material Design 3 Navigation Bar (80dp height, 64x32dp active pill,
-// live queue badge, edge-to-edge bottom gesture extension, and automatic IME keyboard hiding).
+// mobileBottomNavBar renders the Material Design 3 Navigation Bar with matched-geometry sliding
+// active pill, bouncy live queue badge, edge-to-edge bottom gesture backdrop, and automatic IME hiding.
 func (a *App) mobileBottomNavBar() {
 	c := ui.Current()
 	safe := c.SafeArea()
@@ -191,23 +217,31 @@ func (a *App) mobileBottomNavBar() {
 
 	bar := ui.Column().
 		Role(ui.RoleTabList).
+		Label("mobile-bottombar").
 		Hidden(func() bool { return safe.Get().Bottom > mobileKeyboardInsetThreshold }).
-		Style(
-			styleM3BottomBar,
-			s.Dynamic(func() s.Attr {
-				insets := safe.Get()
-				pb := insets.Bottom
-				if pb > mobileKeyboardInsetThreshold {
-					pb = 0
-				}
-				return s.Padding(0, insets.Right, pb, insets.Left)
-			}),
-		)
+		Style(styleM3BottomBar)
 
 	bar.Children(func() {
+		// Edge-to-edge backdrop strip extending downward under the Android gesture bar.
+		ui.Box().Style(s.Dynamic(func() s.Attr {
+			in := safe.Get()
+			h := in.Bottom
+			if h > mobileKeyboardInsetThreshold {
+				h = 0
+			}
+			return s.Of(
+				s.Position(s.Absolute),
+				s.Left(-in.Left),
+				s.Right(-in.Right),
+				s.Top(s.Percent(100)),
+				s.Height(h),
+				s.Background(colorTitleBar),
+			)
+		}))
+
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(76),
+			s.Height(68),
 			s.Align(s.Center),
 		).Children(func() {
 			a.mobileNavItem(TabLinks, iconLink, "链接解析", nil)
@@ -239,8 +273,10 @@ func (a *App) mobileNavItem(tab int, ic *ui.SVG, label string, badgeFn func() st
 			s.Overflow(s.Clip),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Gap(4),
+			s.Gap(3),
 			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.92)),
+			ui.Animate(trM3Press),
 		).
 		OnClick(func() {
 			if a.ActiveTab.Peek() != tab {
@@ -249,23 +285,38 @@ func (a *App) mobileNavItem(tab int, ic *ui.SVG, label string, badgeFn func() st
 			}
 		}).
 		Children(func() {
-			// M3 64x32dp active indicator pill.
+			// M3 64x32dp slot with matched-geometry sliding active indicator pill.
 			ui.Box().Style(
 				s.Width(64),
 				s.Height(32),
-				s.Radius(16),
 				s.Position(s.Relative),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Dynamic(func() s.Attr {
-					if isSelected() {
-						return s.Of(s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
-					}
-					return s.Of(s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted))
-				}),
-				ui.Animate(trMicro),
 			).Children(func() {
-				ui.Icon(ic).Style(s.Width(21), s.Height(21))
+				ui.Show(isSelected, func() {
+					ui.Box().Style(
+						s.Position(s.Absolute),
+						s.Insets(0),
+						s.Radius(16),
+						s.Background(colorBrandSoft),
+						ui.Animate(trM3NavPill),
+					)
+				})
+
+				ui.Box().Style(
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Dynamic(func() s.Attr {
+						if isSelected() {
+							return s.Of(s.TextColor(colorBrandFg), s.Scale(1.08))
+						}
+						return s.Of(s.TextColor(s.Palette.TextMuted), s.Scale(1.0))
+					}),
+					ui.Animate(trM3Pop),
+				).Children(func() {
+					ui.Icon(ic).Style(s.Width(21), s.Height(21))
+				})
+
 				if badgeFn != nil {
 					ui.Show(func() bool { return badgeFn() != "" }, func() {
 						ui.Text(badgeFn).Style(
@@ -278,6 +329,9 @@ func (a *App) mobileNavItem(tab int, ic *ui.SVG, label string, badgeFn func() st
 							s.FontWeight(s.Bold),
 							s.Background(colorBrandBg),
 							s.TextColor(colorWhite),
+							s.Enter(s.Scale(0.35), s.Opacity(0)),
+							s.Exit(s.Scale(0.35), s.Opacity(0)),
+							ui.Animate(trM3Pop),
 						)
 					})
 				}
@@ -286,6 +340,7 @@ func (a *App) mobileNavItem(tab int, ic *ui.SVG, label string, badgeFn func() st
 			ui.Text(label).Style(
 				s.FontSize(12),
 				s.NoWrap(true),
+				ui.Animate(trM3Press),
 				s.Dynamic(func() s.Attr {
 					if isSelected() {
 						return s.Of(s.FontWeight(s.Semibold), s.TextColor(colorBrandFg))
@@ -496,7 +551,15 @@ func (a *App) mobileMediaTypeChips(sig *ui.Signal[int]) {
 				}).
 				Children(func() {
 					ui.Show(active, func() {
-						ui.Icon(iconCheck).Style(s.Width(13), s.Height(13))
+						ui.Box().Style(
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Enter(s.Scale(0.3), s.Opacity(0)),
+							s.Exit(s.Scale(0.3), s.Opacity(0)),
+							ui.Animate(trM3Pop),
+						).Children(func() {
+							ui.Icon(iconCheck).Style(s.Width(13), s.Height(13))
+						})
 					})
 					ui.Text(text)
 				})
@@ -572,9 +635,19 @@ func (a *App) mobileTweetCard(entry *ParsedTweetEntry) {
 }
 
 func (a *App) mobileMediaItemCard(row *MediaRow) {
+	c := ui.Current()
 	ui.Show(func() bool { return a.MediaRowVisible(row) }, func() {
 		m := row.Item
 		pillBg, pillFg := mediaTypeColors(m.Type)
+
+		justQueued := ui.NewSignal(false)
+		justCopied := ui.NewSignal(false)
+		stopQueueFlash := func() {}
+		stopCopyFlash := func() {}
+		ui.OnCleanup(func() {
+			stopQueueFlash()
+			stopCopyFlash()
+		})
 
 		ui.Column().Style(
 			s.Width(s.Fill),
@@ -584,9 +657,11 @@ func (a *App) mobileMediaItemCard(row *MediaRow) {
 			s.BorderWidth(1),
 			s.BorderColor(colorBorder),
 			s.Gap(10),
+			s.Enter(s.Opacity(0), s.Y(10), s.Scale(0.98)),
+			ui.Animate(trM3Card),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-				// Touch-friendly 96x64 thumbnail with play/inspect badge.
+				// Touch-friendly 96x64 thumbnail with spring press scale & play/inspect badge.
 				thumbBox := ui.Box().OnClick(func() {
 					a.Haptic("light")
 					a.OpenPreview(row)
@@ -600,6 +675,8 @@ func (a *App) mobileMediaItemCard(row *MediaRow) {
 					s.Position(s.Relative),
 					s.Align(s.Center),
 					s.Justify(s.Center),
+					s.Pressed(s.Scale(0.94)),
+					ui.Animate(trM3Press),
 				).Children(func() {
 					ui.Show(func() bool { return row.Thumb.Get() != nil }, func() {
 						ui.Image(row.Thumb).Fit(ui.Cover).Style(s.Width(96), s.Height(64))
@@ -671,18 +748,39 @@ func (a *App) mobileMediaItemCard(row *MediaRow) {
 				}
 			}
 
-			// 44-48dp M3 action buttons.
+			// 44-48dp M3 action buttons with live animated confirmation feedback.
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				dlBtn := ui.ButtonBase().
 					Label("下载").
-					Style(styleM3FilledBtn, s.MinHeight(44), s.Grow(1)).
+					Style(
+						styleM3FilledBtn,
+						s.MinHeight(44),
+						s.Grow(1),
+						s.When(justQueued, s.Of(s.Background(colorOkFg), s.TextColor(colorWhite))),
+					).
 					OnClick(func() {
 						a.Haptic("medium")
 						a.EnqueueMedia(row)
+						justQueued.Set(true)
+						stopQueueFlash()
+						stopQueueFlash = c.After(1100*time.Millisecond, func() {
+							justQueued.Set(false)
+						})
 					}).
 					Children(func() {
-						ui.Icon(iconDownload).Style(s.Width(15), s.Height(15))
-						ui.Text("下载")
+						ui.Show(justQueued, func() {
+							ui.Box().Style(s.Enter(s.Scale(0.4), s.Opacity(0)), ui.Animate(trM3Pop)).Children(func() {
+								ui.Icon(iconCheck).Style(s.Width(16), s.Height(16))
+							})
+						}, func() {
+							ui.Icon(iconDownload).Style(s.Width(15), s.Height(15))
+						})
+						ui.Text(func() string {
+							if justQueued.Get() {
+								return "已加入队列"
+							}
+							return "下载"
+						})
 					})
 				mobile.Ink(dlBtn)
 
@@ -698,13 +796,29 @@ func (a *App) mobileMediaItemCard(row *MediaRow) {
 
 				copyBtn := ui.ButtonBase().
 					Label("复制直链").
-					Style(styleM3OutlinedBtn, s.MinHeight(44), s.Padding(0, 12)).
+					Style(
+						styleM3OutlinedBtn,
+						s.MinHeight(44),
+						s.Padding(0, 12),
+						s.When(justCopied, s.Of(s.Background(colorOkBg), s.BorderColor(colorOkFg), s.TextColor(colorOkFg))),
+					).
 					OnClick(func() {
 						a.Haptic("light")
 						a.CopyMediaURL(row)
+						justCopied.Set(true)
+						stopCopyFlash()
+						stopCopyFlash = c.After(1100*time.Millisecond, func() {
+							justCopied.Set(false)
+						})
 					}).
 					Children(func() {
-						ui.Icon(iconCopy).Style(s.Width(15), s.Height(15))
+						ui.Show(justCopied, func() {
+							ui.Box().Style(s.Enter(s.Scale(0.4), s.Opacity(0)), ui.Animate(trM3Pop)).Children(func() {
+								ui.Icon(iconCheck).Style(s.Width(15), s.Height(15))
+							})
+						}, func() {
+							ui.Icon(iconCopy).Style(s.Width(15), s.Height(15))
+						})
 					})
 				mobile.Ink(copyBtn)
 			})
@@ -998,7 +1112,7 @@ func (a *App) mobileAccountTab() {
 				})
 		})
 
-		// Sticky bottom selection bar OR pagination bar.
+		// Sticky bottom selection bar OR pagination bar with M3 slide-up spring transitions.
 		ui.Show(func() bool { return selectedCount.Get() > 0 }, func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
@@ -1010,6 +1124,9 @@ func (a *App) mobileAccountTab() {
 				s.Justify(s.SpaceBetween),
 				s.Gap(10),
 				s.Shrink(0),
+				s.Enter(s.Opacity(0), s.Y(22)),
+				s.Exit(s.Opacity(0), s.Y(22)),
+				ui.Animate(trM3Bar),
 			).Children(func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("已选择 %d 项", selectedCount.Get())
@@ -1042,6 +1159,9 @@ func (a *App) mobileAccountTab() {
 					s.Justify(s.SpaceBetween),
 					s.Gap(8),
 					s.Shrink(0),
+					s.Enter(s.Opacity(0), s.Y(18)),
+					s.Exit(s.Opacity(0), s.Y(18)),
+					ui.Animate(trM3Bar),
 				).Children(func() {
 					moreBtn := ui.ButtonBase().
 						Label("加载下一页").
@@ -1094,6 +1214,8 @@ func (a *App) mobileAccountProfileBanner() {
 		s.BorderColor(colorBorder),
 		s.Align(s.Center),
 		s.Gap(10),
+		s.Enter(s.Opacity(0), s.Y(10), s.Scale(0.97)),
+		ui.Animate(trM3Card),
 	).Children(func() {
 		ui.Box().Style(
 			s.Width(38),
@@ -1149,12 +1271,17 @@ func (a *App) mobileAccountProfileBanner() {
 }
 
 func (a *App) mobileAccountMediaCard(row *MediaRow) {
+	c := ui.Current()
 	m := row.Item
 	pillBg, pillFg := mediaTypeColors(m.Type)
 
+	justQueued := ui.NewSignal(false)
+	stopQueueFlash := func() {}
+	ui.OnCleanup(func() { stopQueueFlash() })
+
 	ui.Column().Style(
 		styleM3AccountMediaCard,
-		s.When(row.Selected, s.Of(s.BorderColor(colorBrandBg), s.BorderWidth(1.5))),
+		s.When(row.Selected, s.Of(s.BorderColor(colorBrandBg), s.BorderWidth(1.5), s.Scale(0.985))),
 	).Children(func() {
 		// Upper thumbnail + overlays.
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
@@ -1170,6 +1297,8 @@ func (a *App) mobileAccountMediaCard(row *MediaRow) {
 				s.Position(s.Relative),
 				s.Align(s.Center),
 				s.Justify(s.Center),
+				s.Pressed(s.Scale(0.96)),
+				ui.Animate(trM3Press),
 			).Children(func() {
 				if !a.customThumbLoader && m.ThumbnailURL != "" {
 					netimage.Image(thumbnailURLForCard(m.ThumbnailURL), netimage.Options{
@@ -1271,7 +1400,7 @@ func (a *App) mobileAccountMediaCard(row *MediaRow) {
 			}
 		})
 
-		// Bottom touch-friendly actions.
+		// Bottom touch-friendly actions with animated confirmation state.
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			prevBtn := ui.ButtonBase().
 				Label("预览").
@@ -1288,14 +1417,37 @@ func (a *App) mobileAccountMediaCard(row *MediaRow) {
 
 			dlBtn := ui.ButtonBase().
 				Label("下载").
-				Style(styleM3FilledBtn, s.MinHeight(36), s.Padding(0, 10), s.Radius(18), s.Grow(1)).
+				Style(
+					styleM3FilledBtn,
+					s.MinHeight(36),
+					s.Padding(0, 10),
+					s.Radius(18),
+					s.Grow(1),
+					s.When(justQueued, s.Of(s.Background(colorOkFg), s.TextColor(colorWhite))),
+				).
 				OnClick(func() {
 					a.Haptic("medium")
 					a.EnqueueMedia(row)
+					justQueued.Set(true)
+					stopQueueFlash()
+					stopQueueFlash = c.After(1100*time.Millisecond, func() {
+						justQueued.Set(false)
+					})
 				}).
 				Children(func() {
-					ui.Icon(iconDownload).Style(s.Width(13), s.Height(13))
-					ui.Text("下载").Style(s.FontSize(12))
+					ui.Show(justQueued, func() {
+						ui.Box().Style(s.Enter(s.Scale(0.4), s.Opacity(0)), ui.Animate(trM3Pop)).Children(func() {
+							ui.Icon(iconCheck).Style(s.Width(13), s.Height(13))
+						})
+					}, func() {
+						ui.Icon(iconDownload).Style(s.Width(13), s.Height(13))
+					})
+					ui.Text(func() string {
+						if justQueued.Get() {
+							return "已入队"
+						}
+						return "下载"
+					}).Style(s.FontSize(12))
 				})
 			mobile.Ink(dlBtn)
 		})
@@ -1432,14 +1584,22 @@ func (a *App) mobileQueueItemCard(row *QueueRow) {
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
 				ui.Show(row.GallerySaved, func() {
-					ui.Row().Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg), s.Align(s.Center), s.Gap(3)).Children(func() {
+					ui.Row().Style(
+						stylePill,
+						s.Background(colorOkBg),
+						s.TextColor(colorOkFg),
+						s.Align(s.Center),
+						s.Gap(3),
+						s.Enter(s.Scale(0.5), s.Opacity(0)),
+						ui.Animate(trM3Pop),
+					).Children(func() {
 						ui.Icon(iconGallery).Style(s.Width(11), s.Height(11))
 						ui.Text("已存入相册")
 					})
 				})
 				ui.Text(func() string {
 					return row.Status.Get().DisplayLabel()
-				}).Style(stylePill, s.Dynamic(func() s.Attr {
+				}).Style(stylePill, ui.Animate(trM3Press), s.Dynamic(func() s.Attr {
 					bg, fg := statusColors(row.Status.Get())
 					return s.Of(s.Background(bg), s.TextColor(fg))
 				}))
