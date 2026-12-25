@@ -31,6 +31,10 @@ func (a *App) OpenPreview(row *MediaRow) {
 	a.closePreviewPlayer()
 	seq := a.previewSeq.Add(1)
 
+	gallery, pageIdx := a.resolvePhotoGallery(row)
+	a.PreviewGallery.Set(gallery)
+	a.PreviewPage.Set(pageIdx)
+
 	v := row.SelectedVariantValue()
 	a.PreviewRow.Set(row)
 	a.PreviewVariant.Set(v.Label)
@@ -57,6 +61,76 @@ func (a *App) OpenPreview(row *MediaRow) {
 
 	// Open live GPU-accelerated native VideoPlayer (Windows Media Foundation on Windows).
 	a.loadPreviewStream(c, seq, row, v)
+}
+
+// resolvePhotoGallery finds sibling photos belonging to the same tweet so mobile
+// preview sheets can let users swipe between all photos in a multi-photo post.
+func (a *App) resolvePhotoGallery(target *MediaRow) ([]*MediaRow, int) {
+	if target == nil || target.Item.Type != twitter.MediaPhoto {
+		return nil, 0
+	}
+	for _, entry := range a.Tweets.Peek() {
+		idx := -1
+		var photos []*MediaRow
+		for _, r := range entry.Rows {
+			if r.Item.Type != twitter.MediaPhoto {
+				continue
+			}
+			if r == target || r.Key == target.Key {
+				idx = len(photos)
+			}
+			photos = append(photos, r)
+		}
+		if idx >= 0 {
+			if len(photos) > 1 {
+				return photos, idx
+			}
+			return nil, 0
+		}
+	}
+	if target.Item.TweetID != "" {
+		idx := -1
+		var photos []*MediaRow
+		for _, r := range a.AccountRows.Peek() {
+			if r.Item.Type != twitter.MediaPhoto || r.Item.TweetID != target.Item.TweetID {
+				continue
+			}
+			if r == target || r.Key == target.Key {
+				idx = len(photos)
+			}
+			photos = append(photos, r)
+		}
+		if idx >= 0 && len(photos) > 1 {
+			return photos, idx
+		}
+	}
+	return nil, 0
+}
+
+// SelectPreviewGalleryPage switches the active PreviewRow when the user swipes
+// across a multi-photo gallery page in mobile.PageView.
+func (a *App) SelectPreviewGalleryPage(idx int) {
+	gallery := a.PreviewGallery.Peek()
+	if idx < 0 || idx >= len(gallery) {
+		return
+	}
+	target := gallery[idx]
+	if target == nil || target == a.PreviewRow.Peek() {
+		return
+	}
+	c := ui.Current()
+	seq := a.previewSeq.Add(1)
+	v := target.SelectedVariantValue()
+	a.PreviewRow.Set(target)
+	a.PreviewVariant.Set(v.Label)
+	a.PreviewPhoto.Set(target.Thumb.Peek())
+	a.PreviewFallback.Set("")
+	if v.URL == "" {
+		a.PreviewLoading.Set(false)
+		return
+	}
+	a.PreviewLoading.Set(true)
+	a.loadPreviewImageAsync(c, seq, v.URL, true)
 }
 
 func (a *App) loadPreviewImageAsync(c *ui.Context, seq uint64, urlStr string, isPrimaryPhoto bool) {
@@ -249,6 +323,8 @@ func (a *App) ClosePreview() {
 func (a *App) releasePreviewResources() {
 	a.closePreviewPlayer()
 	a.PreviewPhoto.Set(nil)
+	a.PreviewGallery.Set(nil)
+	a.PreviewPage.Set(0)
 }
 
 func (a *App) closePreviewPlayer() {

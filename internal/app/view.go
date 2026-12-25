@@ -23,16 +23,16 @@ func (a *App) View() {
 		a.Close()
 	})
 
-	// Apply saved/toggled theme immediately and reactively, and keep Android/iOS system bars synced.
+	// Apply saved/toggled Yurui Monochrome Ink theme immediately and reactively, keeping system bars synced.
 	ui.Effect(func() {
 		mode := a.DarkMode.Get()
 		switch mode {
 		case 1:
-			c.SetTheme(ui.LightTheme())
+			c.SetTheme(yuruiInkLightTheme())
 		case 2:
-			c.SetTheme(ui.DarkTheme())
+			c.SetTheme(yuruiInkDarkTheme())
 		default:
-			c.SetTheme(nil)
+			c.SetThemes(yuruiInkLightTheme(), yuruiInkDarkTheme())
 		}
 		if a.platform.SetSystemBars != nil {
 			a.platform.SetSystemBars(mode)
@@ -140,14 +140,14 @@ func (a *App) customTitleBar() {
 		ui.Row().DragWindow().OnWindowDoubleClick(a.ToggleMaximizeWindow).
 			Style(s.Align(s.Center), s.Gap(8), s.Shrink(0)).Children(func() {
 			ui.Box().Style(styleBrandBadge).Children(func() {
-				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorWhite))
+				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorOnBrand))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.2.1").Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+			ui.Text("v2.3.0").Style(stylePill, s.Background(colorSubtle), s.TextColor(colorMutedFg))
 		})
 
-		// Primary view navigation pills.
-		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.PaddingLeft(6), s.Shrink(0)).Children(func() {
+		// Primary view navigation pills inside a Yurui Ink segmented container.
+		ui.Row().Style(styleNavGroup).Children(func() {
 			a.navPill(TabLinks, iconLink, "链接解析", nil)
 			a.navPill(TabAccount, iconUser, "账号抓取", nil)
 			a.navPill(TabQueue, iconDownload, "下载队列", func() string {
@@ -281,7 +281,7 @@ func (a *App) navPill(tab int, ic *ui.SVG, label string, badgeFn func() string) 
 			ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Semibold))
 			if badgeFn != nil {
 				ui.Show(func() bool { return badgeFn() != "" }, func() {
-					ui.Text(badgeFn).Style(stylePill, s.Background(colorBrandBg), s.TextColor(colorWhite))
+					ui.Text(badgeFn).Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
 				})
 			}
 		})

@@ -495,7 +495,7 @@ func (a *App) accountMediaCard(row *MediaRow) {
 						s.TextColor(colorWhite),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.GroupHover(s.Scale(1.14), s.Background(colorBrandBg)),
+						s.GroupHover(s.Scale(1.14), s.Background(colorBrandBg), s.TextColor(colorOnBrand)),
 						ui.Animate(trBouncy),
 					).Children(func() {
 						if m.Type == twitter.MediaPhoto {

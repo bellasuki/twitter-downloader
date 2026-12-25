@@ -148,9 +148,9 @@ func preparePlatformApp() bool {
 			StateKey:          "main",
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
-			CornerRadius:      12,
+			CornerRadius:      16,
 			AutoHideMenuBar:   true,
-			BackgroundColor:   "light-dark(#F2F5FA, #090C12)",
+			BackgroundColor:   "light-dark(#F7F6F3, #141413)",
 			Content:           ui.View(application.View),
 		})
 

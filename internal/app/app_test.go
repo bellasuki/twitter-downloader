@@ -2004,7 +2004,7 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleSheet(tt)
-	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.2.1 · Material Design 3") {
+	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.3.0 · Material Design 3") {
 		t.Fatalf("mobile settings sheet missing Android standards sections: %q", tt.Texts())
 	}
 	if err := tt.Click("浅色模式"); err != nil {
@@ -2146,5 +2146,116 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 	}
 	if se := tt.StaticEffects(); len(se) > 0 {
 		t.Errorf("mobile static effects detected: %v", se)
+	}
+}
+
+func TestYuruiInkThemeAndMultiPhotoGallery(t *testing.T) {
+	light := yuruiInkLightTheme()
+	dark := yuruiInkDarkTheme()
+	if light.Dark || !dark.Dark {
+		t.Fatalf("unexpected theme polarity: light.Dark=%v dark.Dark=%v", light.Dark, dark.Dark)
+	}
+	if light.Radius != 10 || dark.Radius != 10 {
+		t.Fatalf("expected Yurui Ink Radius=10, got light=%v dark=%v", light.Radius, dark.Radius)
+	}
+	if iconSparkles == nil || iconTrash == nil || iconRefresh == nil {
+		t.Fatal("expected Fluent Sparkle24Filled and swipe action icons to be parsed")
+	}
+
+	// Render desktop Light & Dark views with parsed tweet to verify Yurui Ink contrast & optional screenshot dump.
+	sampleTweet := &twitter.Tweet{
+		ID:     "2132110005495316753",
+		Text:   "Multi-photo Yurui Ink test post",
+		Source: "FxTwitter",
+		Likes:  1240,
+		Author: twitter.Author{Name: "Servasyy AI", ScreenName: "servasyy_ai"},
+		Media: []twitter.MediaItem{
+			{
+				ID: "p1", TweetID: "2132110005495316753", AuthorHandle: "servasyy_ai",
+				Type: twitter.MediaPhoto, Width: 1200, Height: 800,
+				ThumbnailURL: "https://example.invalid/p1.jpg",
+				Variants:     []twitter.Variant{{Label: "原图 (1200×800)", URL: "https://example.invalid/p1.jpg", Width: 1200, Height: 800}},
+			},
+			{
+				ID: "p2", TweetID: "2132110005495316753", AuthorHandle: "servasyy_ai",
+				Type: twitter.MediaPhoto, Width: 1600, Height: 900,
+				ThumbnailURL: "https://example.invalid/p2.jpg",
+				Variants:     []twitter.Variant{{Label: "原图 (1600×900)", URL: "https://example.invalid/p2.jpg", Width: 1600, Height: 900}},
+			},
+		},
+	}
+
+	deskApp := New(Options{
+		OutputDir: t.TempDir(),
+		Resolver:  &mockResolver{tweets: map[string]*twitter.Tweet{"2132110005495316753": sampleTweet}},
+		LoadThumbnail: func(_ context.Context, _ string) (ui.ImageSource, error) {
+			return makeTestThumbnail(t, 92, 86, 78), nil
+		},
+		Platform: PlatformHooks{CustomChrome: true, SupportsFolder: true},
+	})
+	deskApp.InputText.Set("https://x.com/servasyy_ai/status/2132110005495316753")
+	deskApp.DarkMode.Set(1) // Light Yurui Ink
+	dtt := ui.NewTester(deskApp.View, 1180, 760)
+	defer dtt.Close()
+
+	if err := dtt.Click("解析链接"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, dtt, 3*time.Second, func() bool { return !deskApp.Parsing.Peek() && len(deskApp.Tweets.Peek()) == 1 })
+	dtt.Frame()
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, dtt, filepath.Join(dumpDir, "desktop-yurui-ink-light.png"))
+	}
+	deskApp.DarkMode.Set(2) // Dark Yurui Ink
+	dtt.Frame()
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, dtt, filepath.Join(dumpDir, "desktop-yurui-ink-dark.png"))
+	}
+
+	// Verify mobile multi-photo swipe gallery (mobile.PageView + PageDots) switches PreviewRow cleanly.
+	mobApp := New(Options{
+		OutputDir: t.TempDir(),
+		Resolver:  &mockResolver{tweets: map[string]*twitter.Tweet{"2132110005495316753": sampleTweet}},
+		LoadThumbnail: func(_ context.Context, _ string) (ui.ImageSource, error) {
+			return makeTestThumbnail(t, 120, 110, 96), nil
+		},
+		Platform: PlatformHooks{IsMobile: true},
+	})
+	mobApp.InputText.Set("https://x.com/servasyy_ai/status/2132110005495316753")
+	mobApp.DarkMode.Set(1)
+	mtt := ui.NewTester(mobApp.View, 412, 915)
+	defer mtt.Close()
+
+	if err := mtt.Click("解析链接"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, mtt, 3*time.Second, func() bool { return !mobApp.Parsing.Peek() && len(mobApp.Tweets.Peek()) == 1 })
+	mtt.Frame()
+
+	if err := mtt.Click("预览"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(mtt)
+	if got := len(mobApp.PreviewGallery.Peek()); got != 2 {
+		t.Fatalf("expected PreviewGallery len=2 for 2-photo tweet, got %d", got)
+	}
+	if !mtt.HasText("1 / 2") || !mtt.HasText("左右滑动切换图片 · 双指缩放") {
+		t.Fatalf("expected multi-photo gallery counter and swipe hint, got texts: %q", mtt.Texts())
+	}
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, mtt, filepath.Join(dumpDir, "android-m3-yurui-gallery-light.png"))
+	}
+	mobApp.PreviewPage.Set(1)
+	mtt.Frame()
+	if got := mobApp.PreviewRow.Peek(); got == nil || got.Item.ID != "p2" {
+		t.Fatalf("expected PreviewRow to switch to photo p2 on page 1, got %+v", got)
+	}
+	if !mtt.HasText("2 / 2") {
+		t.Fatalf("expected page indicator to update to 2 / 2, got texts: %q", mtt.Texts())
+	}
+	mobApp.ClosePreview()
+	settleSheet(mtt)
+	if len(mobApp.PreviewGallery.Peek()) != 0 {
+		t.Error("expected PreviewGallery to clear when preview closes")
 	}
 }

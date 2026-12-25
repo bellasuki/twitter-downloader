@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A pure-Go native cross-platform downloader for X (Twitter) videos, animated GIFs, and images, built with [MyGo Native UI](https://mygo.run/) (`v1.0.0-beta.12`) for **Windows x64** and **Android**.
+A pure-Go native cross-platform downloader for X (Twitter) videos, animated GIFs, and images, built with [MyGo Native UI](https://mygo.run/) (`v1.0.0-beta.16`) and a warm **Yurui Monochrome Ink** adaptive design system for **Windows x64** and **Android**.
 
 **Zero-FFmpeg native GIF engine (Windows & Android) · Google Material Design 3 Android app · Scoped Storage MediaStore gallery sync · Android Share Target · Virtualized 500+ item account media explorer · Built-in One-Click X Login**
 
@@ -85,7 +85,7 @@ twitter-downloader/
 ├── xsession_common.go            # Shared X GraphQL/card/VMAP preload hook & extraction helpers
 ├── xsession_desktop.go           # Desktop Edge WebView2 X login session & worker
 ├── xsession_mobile.go            # Android WebView X login session, CookieManager, ProxyController & worker
-├── mygo.json                     # MyGo application manifest (v2.2.1, Android Adaptive Icon & Splash)
+├── mygo.json                     # MyGo application manifest (v2.3.0, Android Adaptive Icon & Splash)
 ├── resources/
 │   ├── icon.png                  # 1024×1024 app icon
 │   └── android-icon-fg.png       # 1024×1024 Android Adaptive Icon foreground layer

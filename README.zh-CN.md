@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-基于 [MyGo Native UI](https://mygo.run/)（`v1.0.0-beta.12`）构建的纯 Go 原生跨平台下载器，支持 **Windows x64** 与 **Android**，专注 X (Twitter) 视频、动图 GIF 与高清图片的高效浏览与批量下载。
+基于 [MyGo Native UI](https://mygo.run/)（`v1.0.0-beta.16`）与温润 **Yurui 暖墨 Ink** 自适应设计体系构建的纯 Go 原生跨平台下载器，支持 **Windows x64** 与 **Android**，专注 X (Twitter) 视频、动图 GIF 与高清图片的高效浏览与批量下载。
 
 **双端零 FFmpeg 原生 GIF 引擎 · 遵循谷歌官方标准的 Material Design 3 安卓版 · Android 分区存储相册同步 · 系统分享直达 · 500+ 项视口虚拟化账号媒体墙 · 内置一键登录 X**
 
@@ -85,7 +85,7 @@ twitter-downloader/
 ├── xsession_common.go            # 双端共享的 X GraphQL / 卡片 / VMAP 拦截脚本与提取逻辑
 ├── xsession_desktop.go           # 桌面端 Edge WebView2 X 登录会话与抓取器
 ├── xsession_mobile.go            # 安卓端 WebView X 登录会话、CookieManager、ProxyController 与抓取器
-├── mygo.json                     # MyGo 应用清单（v2.2.1，含 Android 自适应图标与启动屏配置）
+├── mygo.json                     # MyGo 应用清单（v2.3.0，含 Android 自适应图标与启动屏配置）
 ├── resources/
 │   ├── icon.png                  # 1024×1024 应用主图标
 │   └── android-icon-fg.png       # 1024×1024 Android Adaptive Icon 前景层

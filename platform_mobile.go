@@ -196,7 +196,7 @@ func preparePlatformApp() bool {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "XFlow",
-			BackgroundColor: "light-dark(#F2F5FA, #090C12)",
+			BackgroundColor: "light-dark(#F7F6F3, #141413)",
 			Content:         ui.View(application.View),
 		})
 		winMu.Lock()

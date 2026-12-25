@@ -268,6 +268,8 @@ type App struct {
 	PreviewMobileState *ui.Signal[MobilePlayerState]
 	PreviewMobileMuted *ui.Signal[bool]
 	PreviewPhoto       *ui.Signal[ui.ImageSource]
+	PreviewGallery     *ui.Signal[[]*MediaRow]
+	PreviewPage        *ui.Signal[int]
 	PreviewLoading     *ui.Signal[bool]
 	PreviewFallback    *ui.Signal[string]
 	PreviewVariant     *ui.Signal[string]
@@ -484,6 +486,8 @@ func New(opts Options) *App {
 		PreviewMobileState: ui.NewSignal(MobilePlayerState{}),
 		PreviewMobileMuted: ui.NewSignal(false),
 		PreviewPhoto:       ui.NewSignal[ui.ImageSource](nil),
+		PreviewGallery:     ui.NewSignalFunc([]*MediaRow(nil), slices.Equal),
+		PreviewPage:        ui.NewSignal(0),
 		PreviewLoading:     ui.NewSignal(false),
 		PreviewFallback:    ui.NewSignal(""),
 		PreviewVariant:     ui.NewSignal(""),

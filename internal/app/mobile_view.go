@@ -115,13 +115,13 @@ func (a *App) mobileTopBar() {
 					s.Height(32),
 					s.Radius(10),
 					s.Background(colorBrandBg),
-					s.TextColor(colorWhite),
+					s.TextColor(colorOnBrand),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Shrink(0),
-					s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Color: s.RGBA(29, 155, 240, 0.35)}),
+					s.Shadow(shadowBrand),
 				).Children(func() {
-					ui.Icon(iconBrand).Style(s.Width(16), s.Height(16), s.TextColor(colorWhite))
+					ui.Icon(iconBrand).Style(s.Width(16), s.Height(16), s.TextColor(colorOnBrand))
 				})
 
 				ui.Column().Style(s.Gap(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
@@ -328,7 +328,7 @@ func (a *App) mobileNavItem(tab int, ic *ui.SVG, label string, badgeFn func() st
 							s.FontSize(10),
 							s.FontWeight(s.Bold),
 							s.Background(colorBrandBg),
-							s.TextColor(colorWhite),
+							s.TextColor(colorOnBrand),
 							s.Enter(s.Scale(0.35), s.Opacity(0)),
 							s.Exit(s.Scale(0.35), s.Opacity(0)),
 							ui.Animate(trM3Pop),
@@ -370,7 +370,7 @@ func (a *App) mobileLinksTab() {
 		return len(a.Tweets.Get()) > 0 || len(a.ParseFailures.Get()) > 0
 	})
 
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14, 24, 14), s.Gap(10)).Children(func() {
 			// M3 Link Input Card.
 			ui.Column().Style(styleM3Card, s.Padding(12), s.Gap(9)).Children(func() {
@@ -612,7 +612,7 @@ func (a *App) mobileTweetCard(entry *ParsedTweetEntry) {
 
 				rmBtn := ui.ButtonBase().
 					Label("移除").
-					Style(styleM3OutlinedBtn, s.MinHeight(36), s.Padding(0, 12)).
+					Style(styleM3OutlinedBtn, s.MinHeight(36), s.Padding(0, 12), s.HitSlop(4)).
 					OnClick(func() {
 						a.Haptic("light")
 						a.RemoveTweet(entry.Key)
@@ -756,7 +756,7 @@ func (a *App) mobileMediaItemCard(row *MediaRow) {
 						styleM3FilledBtn,
 						s.MinHeight(44),
 						s.Grow(1),
-						s.When(justQueued, s.Of(s.Background(colorOkFg), s.TextColor(colorWhite))),
+						s.When(justQueued, s.Of(s.Background(colorOkFg), s.TextColor(colorOnOk))),
 					).
 					OnClick(func() {
 						a.Haptic("medium")
@@ -1052,6 +1052,7 @@ func (a *App) mobileAccountTab() {
 			}).
 				CellSize(172, 268).
 				Label("账号媒体网格").
+				KeyboardDismiss().
 				Style(
 					s.Width(s.Fill),
 					s.Grow(1),
@@ -1075,6 +1076,7 @@ func (a *App) mobileAccountTab() {
 			})
 		}, func() {
 			ui.ScrollView().
+				KeyboardDismiss().
 				Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).
 				PullToRefresh(a.AccountLoading, func() {
 					if strings.TrimSpace(a.AccountInput.Peek()) == "" {
@@ -1329,7 +1331,7 @@ func (a *App) mobileAccountMediaCard(row *MediaRow) {
 					ui.Text(m.Type.DisplayLabel()).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(pillFg))
 				})
 
-				// Top-right selection toggle hit target.
+				// Top-right selection toggle with expanded HitSlop(6) touch target.
 				ui.Box().Style(
 					s.Position(s.Absolute),
 					s.Top(4),
@@ -1338,7 +1340,7 @@ func (a *App) mobileAccountMediaCard(row *MediaRow) {
 					s.Radius(999),
 					s.Background(s.RGBA(0, 0, 0, 0.45)),
 				).Children(func() {
-					ui.Checkbox(row.Selected, "").Label("选择媒体").OnChange(func() {
+					ui.Checkbox(row.Selected, "").Label("选择媒体").Style(s.HitSlop(6)).OnChange(func() {
 						a.Haptic("selection")
 						a.AccountSelRev.Update(func(v int) int { return v + 1 })
 					})
@@ -1423,7 +1425,7 @@ func (a *App) mobileAccountMediaCard(row *MediaRow) {
 					s.Padding(0, 10),
 					s.Radius(18),
 					s.Grow(1),
-					s.When(justQueued, s.Of(s.Background(colorOkFg), s.TextColor(colorWhite))),
+					s.When(justQueued, s.Of(s.Background(colorOkFg), s.TextColor(colorOnOk))),
 				).
 				OnClick(func() {
 					a.Haptic("medium")
@@ -1531,7 +1533,7 @@ func (a *App) mobileQueueTab() {
 		})
 
 		ui.Show(hasQueue, func() {
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 14, 24, 14), s.Gap(10)).Children(func() {
 					ui.For(a.QueueRows, func(r *QueueRow) string { return r.ID }, func(r *QueueRow) {
 						a.mobileQueueItemCard(r)
@@ -1567,133 +1569,202 @@ func (a *App) mobileQueueItemCard(row *QueueRow) {
 		return st == downloader.StatusFailed || st == downloader.StatusCanceled
 	})
 
-	ui.Column().Style(styleM3QueueCard).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Text(row.Filename).
-				Style(
-					s.FontSize(13),
-					s.FontWeight(s.Semibold),
-					s.TextColor(s.Palette.Text),
-					s.Width(0),
-					s.Grow(1),
-					s.Shrink(1),
-					s.Overflow(s.Clip),
-					s.MaxLines(1),
-				).
-				TruncateMiddle()
+	swipeNeutralBg := s.LightDark(s.Hex("#3E3B36"), s.Hex("#474540"))
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-				ui.Show(row.GallerySaved, func() {
-					ui.Row().Style(
-						stylePill,
-						s.Background(colorOkBg),
-						s.TextColor(colorOkFg),
-						s.Align(s.Center),
-						s.Gap(3),
-						s.Enter(s.Scale(0.5), s.Opacity(0)),
-						ui.Animate(trM3Pop),
-					).Children(func() {
-						ui.Icon(iconGallery).Style(s.Width(11), s.Height(11))
-						ui.Text("已存入相册")
-					})
-				})
-				ui.Text(func() string {
-					return row.Status.Get().DisplayLabel()
-				}).Style(stylePill, ui.Animate(trM3Press), s.Dynamic(func() s.Attr {
-					bg, fg := statusColors(row.Status.Get())
-					return s.Of(s.Background(bg), s.TextColor(fg))
-				}))
-			})
-		})
-
-		ui.ProgressBar(row.Progress).Style(
-			s.Width(s.Fill),
-			s.Height(6),
-			s.Dynamic(func() s.Attr {
-				switch row.Status.Get() {
-				case downloader.StatusDone:
-					return s.TextColor(s.Palette.Success)
-				case downloader.StatusFailed:
-					return s.TextColor(s.Palette.Danger)
-				case downloader.StatusConverting:
-					return s.TextColor(colorGIFFg)
-				default:
-					return s.TextColor(colorBrandBg)
-				}
-			}),
-		)
-
-		ui.Text(row.DetailText).Style(
-			s.FontSize(12),
-			s.Dynamic(func() s.Attr {
-				if row.Status.Get() == downloader.StatusFailed {
-					return s.Of(s.TextColor(colorErrFg), s.MaxLines(4))
-				}
-				return s.Of(s.TextColor(s.Palette.TextMuted), s.MaxLines(2))
-			}),
-		)
-
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
-			ui.Show(isActive, func() {
-				cancelBtn := ui.ButtonBase().
-					Label("取消").
-					Style(styleM3OutlinedBtn, s.MinHeight(40), s.Padding(0, 16)).
-					OnClick(func() {
+	// Rebuild SwipeRow action tiles only when coarse job status transitions (never on progress ticks).
+	ui.Dynamic(func() {
+		st := row.Status.Get()
+		var trailing []mobile.SwipeAction
+		switch {
+		case st.IsActive():
+			trailing = []mobile.SwipeAction{
+				{
+					Label:       "取消",
+					Icon:        iconClose,
+					Destructive: true,
+					OnTap: func() {
 						a.Haptic("warning")
 						a.CancelJob(row.ID)
-					}).
-					Children(func() { ui.Text("取消") })
-				mobile.Ink(cancelBtn)
-			})
-
-			ui.Show(isDone, func() {
-				ui.Row().Style(s.Gap(8)).Children(func() {
-					if a.platform.ShareFile != nil || a.platform.ShowInFolder != nil {
-						shareBtn := ui.ButtonBase().
-							Label("分享").
-							Style(styleM3OutlinedBtn, s.MinHeight(40), s.Padding(0, 14)).
-							OnClick(func() { a.ShareDownloadedFile(row) }).
-							Children(func() {
-								ui.Icon(iconShare).Style(s.Width(14), s.Height(14))
-								ui.Text("分享")
-							})
-						mobile.Ink(shareBtn)
-					}
-					if a.platform.OpenMedia != nil || a.platform.OpenPath != nil {
-						openBtn := ui.ButtonBase().
-							Label("打开").
-							Style(styleM3TonalBtn, s.MinHeight(40), s.Padding(0, 16)).
-							OnClick(func() { a.OpenDownloadedFile(row) }).
-							Children(func() {
-								ui.Icon(iconPlay).Style(s.Width(12), s.Height(12))
-								ui.Text("打开")
-							})
-						mobile.Ink(openBtn)
-					}
+					},
+				},
+			}
+		case st == downloader.StatusDone:
+			if a.platform.ShareFile != nil || a.platform.ShowInFolder != nil {
+				trailing = append(trailing, mobile.SwipeAction{
+					Label: "分享",
+					Icon:  iconShare,
+					Color: swipeNeutralBg,
+					OnTap: func() {
+						a.Haptic("light")
+						a.ShareDownloadedFile(row)
+					},
 				})
+			}
+			trailing = append(trailing, mobile.SwipeAction{
+				Label:       "移除",
+				Icon:        iconTrash,
+				Destructive: true,
+				OnTap: func() {
+					a.Haptic("light")
+					a.RemoveJob(row.ID)
+				},
 			})
+		default:
+			trailing = []mobile.SwipeAction{
+				{
+					Label: "重试",
+					Icon:  iconRefresh,
+					Color: swipeNeutralBg,
+					OnTap: func() {
+						a.Haptic("light")
+						a.RetryJob(row.ID)
+					},
+				},
+				{
+					Label:       "移除",
+					Icon:        iconTrash,
+					Destructive: true,
+					OnTap: func() {
+						a.Haptic("light")
+						a.RemoveJob(row.ID)
+					},
+				},
+			}
+		}
 
-			ui.Show(canRetry, func() {
-				ui.Row().Style(s.Gap(8)).Children(func() {
-					retryBtn := ui.ButtonBase().
-						Label("重试").
-						Style(styleM3TonalBtn, s.MinHeight(40), s.Padding(0, 16)).
-						OnClick(func() {
-							a.Haptic("light")
-							a.RetryJob(row.ID)
-						}).
-						Children(func() { ui.Text("重试") })
-					mobile.Ink(retryBtn)
+		mobile.SwipeRow(nil, mobile.SwipeOptions{
+			Rounded:  true,
+			Trailing: trailing,
+		}, func() {
+			ui.Column().Style(styleM3QueueCard).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Text(row.Filename).
+						Style(
+							s.FontSize(13),
+							s.FontWeight(s.Semibold),
+							s.TextColor(s.Palette.Text),
+							s.Width(0),
+							s.Grow(1),
+							s.Shrink(1),
+							s.Overflow(s.Clip),
+							s.MaxLines(1),
+						).
+						TruncateMiddle()
 
-					rmBtn := ui.ButtonBase().
-						Label("移除").
-						Style(styleM3OutlinedBtn, s.MinHeight(40), s.Padding(0, 14)).
-						OnClick(func() {
-							a.Haptic("light")
-							a.RemoveJob(row.ID)
-						}).
-						Children(func() { ui.Text("移除") })
-					mobile.Ink(rmBtn)
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+						ui.Show(row.GallerySaved, func() {
+							ui.Row().Style(
+								stylePill,
+								s.Background(colorOkBg),
+								s.TextColor(colorOkFg),
+								s.Align(s.Center),
+								s.Gap(3),
+								s.Enter(s.Scale(0.5), s.Opacity(0)),
+								ui.Animate(trM3Pop),
+							).Children(func() {
+								ui.Icon(iconGallery).Style(s.Width(11), s.Height(11))
+								ui.Text("已存入相册")
+							})
+						})
+						ui.Text(func() string {
+							return row.Status.Get().DisplayLabel()
+						}).Style(stylePill, ui.Animate(trM3Press), s.Dynamic(func() s.Attr {
+							bg, fg := statusColors(row.Status.Get())
+							return s.Of(s.Background(bg), s.TextColor(fg))
+						}))
+					})
+				})
+
+				ui.ProgressBar(row.Progress).Style(
+					s.Width(s.Fill),
+					s.Height(6),
+					s.Dynamic(func() s.Attr {
+						switch row.Status.Get() {
+						case downloader.StatusDone:
+							return s.TextColor(s.Palette.Success)
+						case downloader.StatusFailed:
+							return s.TextColor(s.Palette.Danger)
+						case downloader.StatusConverting:
+							return s.TextColor(colorGIFFg)
+						default:
+							return s.TextColor(colorBrandBg)
+						}
+					}),
+				)
+
+				ui.Text(row.DetailText).Style(
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr {
+						if row.Status.Get() == downloader.StatusFailed {
+							return s.Of(s.TextColor(colorErrFg), s.MaxLines(4))
+						}
+						return s.Of(s.TextColor(s.Palette.TextMuted), s.MaxLines(2))
+					}),
+				)
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
+					ui.Show(isActive, func() {
+						cancelBtn := ui.ButtonBase().
+							Label("取消").
+							Style(styleM3OutlinedBtn, s.MinHeight(40), s.Padding(0, 16)).
+							OnClick(func() {
+								a.Haptic("warning")
+								a.CancelJob(row.ID)
+							}).
+							Children(func() { ui.Text("取消") })
+						mobile.Ink(cancelBtn)
+					})
+
+					ui.Show(isDone, func() {
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							if a.platform.ShareFile != nil || a.platform.ShowInFolder != nil {
+								shareBtn := ui.ButtonBase().
+									Label("分享").
+									Style(styleM3OutlinedBtn, s.MinHeight(40), s.Padding(0, 14)).
+									OnClick(func() { a.ShareDownloadedFile(row) }).
+									Children(func() {
+										ui.Icon(iconShare).Style(s.Width(14), s.Height(14))
+										ui.Text("分享")
+									})
+								mobile.Ink(shareBtn)
+							}
+							if a.platform.OpenMedia != nil || a.platform.OpenPath != nil {
+								openBtn := ui.ButtonBase().
+									Label("打开").
+									Style(styleM3TonalBtn, s.MinHeight(40), s.Padding(0, 16)).
+									OnClick(func() { a.OpenDownloadedFile(row) }).
+									Children(func() {
+										ui.Icon(iconPlay).Style(s.Width(12), s.Height(12))
+										ui.Text("打开")
+									})
+								mobile.Ink(openBtn)
+							}
+						})
+					})
+
+					ui.Show(canRetry, func() {
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							retryBtn := ui.ButtonBase().
+								Label("重试").
+								Style(styleM3TonalBtn, s.MinHeight(40), s.Padding(0, 16)).
+								OnClick(func() {
+									a.Haptic("light")
+									a.RetryJob(row.ID)
+								}).
+								Children(func() { ui.Text("重试") })
+							mobile.Ink(retryBtn)
+
+							rmBtn := ui.ButtonBase().
+								Label("移除").
+								Style(styleM3OutlinedBtn, s.MinHeight(40), s.Padding(0, 14)).
+								OnClick(func() {
+									a.Haptic("light")
+									a.RemoveJob(row.ID)
+								}).
+								Children(func() { ui.Text("移除") })
+							mobile.Ink(rmBtn)
+						})
+					})
 				})
 			})
 		})
@@ -1745,7 +1816,7 @@ func (a *App) mobileSettingsSheet() {
 				mobile.Ink(doneBtn)
 			})
 
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(14, 0, 24, 0), s.Gap(16)).Children(func() {
 					// Section 1: Theme appearance (System / Light / Dark).
 					mobile.Section("外观与主题", func() {
@@ -1928,7 +1999,7 @@ func (a *App) mobileSettingsSheet() {
 					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(4, 16)).Children(func() {
-						ui.Text("XFlow v2.2.1 · Material Design 3").Style(styleMetaText)
+						ui.Text("XFlow v2.3.0 · Material Design 3").Style(styleMetaText)
 					})
 				})
 			})
@@ -1973,7 +2044,7 @@ func (a *App) mobileAuthSheet() {
 				mobile.Ink(doneBtn)
 			})
 
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(14)).Children(func() {
 					ui.Show(a.AuthLoggedIn, func() {
 						ui.Column().Style(styleM3TonalCard).Children(func() {
@@ -2133,7 +2204,7 @@ func (a *App) mobileAccountFilterSheet() {
 				mobile.Ink(doneBtn)
 			})
 
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(14)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						ui.Text("文案关键词").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
@@ -2187,13 +2258,16 @@ func (a *App) mobileAccountFilterSheet() {
 // mobilePreviewSheet renders the Material Design 3 Media Preview Bottom Sheet with:
 // - Native Android MediaPlayer + TextureView playback (via ui.WebView(PreviewMobileView))
 // - Desktop GPU VideoPlayer fallback (for narrow desktop windows)
-// - Pinch-to-zoom & double-tap zoom (mobile.Zoomable) for high-resolution photos
+// - Swipeable multi-photo gallery (mobile.PageView + mobile.PageDots) with pinch-to-zoom (mobile.Zoomable)
 // - Resolution/GIF switchers & 48dp download/copy buttons.
 func (a *App) mobilePreviewSheet() {
 	c := ui.Current()
 	photoZoom := ui.NewSignal(mobile.Zoom{Scale: 1})
 	ui.Watch(func() *MediaRow { return a.PreviewRow.Get() }, func(_, _ *MediaRow) {
 		photoZoom.Set(mobile.Zoom{Scale: 1})
+	})
+	ui.Watch(func() int { return a.PreviewPage.Get() }, func(idx, _ int) {
+		a.SelectPreviewGalleryPage(idx)
 	})
 
 	mobile.Sheet(a.PreviewOpen, mobile.SheetOptions{
@@ -2222,6 +2296,9 @@ func (a *App) mobilePreviewSheet() {
 							if res := r.Item.ResolutionText(); res != "" {
 								parts = append(parts, res)
 							}
+							if gal := a.PreviewGallery.Get(); len(gal) > 1 {
+								parts = append(parts, fmt.Sprintf("%d / %d", a.PreviewPage.Get()+1, len(gal)))
+							}
 							return strings.Join(parts, " · ")
 						}
 						return ""
@@ -2230,7 +2307,7 @@ func (a *App) mobilePreviewSheet() {
 
 				closeBtn := ui.ButtonBase().
 					Label("关闭预览").
-					Style(styleM3IconBtn48, s.Width(40), s.Height(40), s.Background(colorCard2)).
+					Style(styleM3IconBtn48, s.Width(40), s.Height(40), s.Background(colorCard2), s.HitSlop(6)).
 					OnClick(func() {
 						a.Haptic("light")
 						a.ClosePreview()
@@ -2299,7 +2376,43 @@ func (a *App) mobilePreviewSheet() {
 								return
 							}
 
-							// 3. Pinch-to-zoom & double-tap zoom photo viewer.
+							// 3. Swipeable multi-photo gallery (mobile.PageView + Zoomable).
+							if gallery := a.PreviewGallery.Get(); len(gallery) > 1 {
+								mobile.PageView(a.PreviewPage, len(gallery), func(i int) {
+									pageRow := gallery[i]
+									pageZoom := ui.NewSignal(mobile.Zoom{Scale: 1})
+									ui.Watch(func() int { return a.PreviewPage.Get() }, func(cur, _ int) {
+										if cur != i {
+											pageZoom.Set(mobile.Zoom{Scale: 1})
+										}
+									})
+									mobile.Zoomable(pageZoom, mobile.ZoomOptions{
+										Min:       1,
+										Max:       4,
+										DoubleTap: 2,
+									}, func() {
+										v := pageRow.SelectedVariantValue()
+										if !a.customThumbLoader && v.URL != "" {
+											netimage.Image(v.URL, netimage.Options{
+												MaxSide:     1440,
+												Fit:         ui.Contain,
+												Placeholder: s.Hex("#05070B"),
+											}).Style(s.Width(s.Fill), s.Height(300))
+										} else {
+											ui.Show(func() bool { return a.PreviewPhoto.Get() != nil }, func() {
+												ui.Image(a.PreviewPhoto).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(300))
+											}, func() {
+												ui.Show(func() bool { return pageRow.Thumb.Get() != nil }, func() {
+													ui.Image(pageRow.Thumb).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(300))
+												})
+											})
+										}
+									}).Style(s.Width(s.Fill), s.Height(300))
+								}).Style(s.Width(s.Fill), s.Height(300))
+								return
+							}
+
+							// 4. Single-photo pinch-to-zoom & double-tap zoom viewer.
 							if a.PreviewPhoto.Get() != nil {
 								mobile.Zoomable(photoZoom, mobile.ZoomOptions{
 									Min:       1,
@@ -2319,6 +2432,18 @@ func (a *App) mobilePreviewSheet() {
 								return
 							}
 							ui.Text("暂无可预览画面").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						})
+					})
+
+					// Multi-photo gallery page indicator dots + swipe hint.
+					ui.Dynamic(func() {
+						gal := a.PreviewGallery.Get()
+						if len(gal) <= 1 {
+							return
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+							mobile.PageDots(a.PreviewPage, len(gal))
+							ui.Text("左右滑动切换图片 · 双指缩放").Style(styleMetaText)
 						})
 					})
 
