@@ -76,6 +76,7 @@ func (a *App) mobileShell() {
 	// Material Design 3 Bottom Sheets (swipe-to-dismiss + Android Predictive Back).
 	a.mobileSettingsSheet()
 	a.mobileAuthSheet()
+	a.mobileLinkOptionsSheet()
 	a.mobileAccountFilterSheet()
 	a.mobilePreviewSheet()
 }
@@ -159,7 +160,7 @@ func (a *App) mobileTopBar() {
 						ui.Animate(trM3Press),
 						s.Dynamic(func() s.Attr {
 							if a.AuthLoggedIn.Get() {
-								return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkFg), s.TextColor(colorOkFg))
+								return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkBorder), s.TextColor(colorOkFg))
 							}
 							return s.Of(s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg))
 						}),
@@ -241,7 +242,7 @@ func (a *App) mobileBottomNavBar() {
 
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(68),
+			s.Height(64),
 			s.Align(s.Center),
 		).Children(func() {
 			a.mobileNavItem(TabLinks, iconLink, "链接解析", nil)
@@ -261,6 +262,7 @@ func (a *App) mobileBottomNavBar() {
 
 func (a *App) mobileNavItem(tab int, ic *ui.SVG, label string, badgeFn func() string) {
 	isSelected := func() bool { return a.ActiveTab.Get() == tab }
+	pressed := ui.NewSignal(false)
 
 	item := ui.Column().
 		Role(ui.RoleTab).
@@ -269,90 +271,121 @@ func (a *App) mobileNavItem(tab int, ic *ui.SVG, label string, badgeFn func() st
 		Style(
 			s.Grow(1),
 			s.Height(s.Fill),
-			s.Position(s.Relative),
-			s.Overflow(s.Clip),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Gap(3),
 			s.Cursor(s.CursorPointer),
-			s.Pressed(s.Scale(0.92)),
-			ui.Animate(trM3Press),
 		).
+		OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				pressed.Set(true)
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
+			}
+		}).
 		OnClick(func() {
+			pressed.Set(false)
 			if a.ActiveTab.Peek() != tab {
 				a.Haptic("selection")
 				a.ActiveTab.Set(tab)
 			}
-		}).
-		Children(func() {
-			// M3 64x32dp slot with matched-geometry sliding active indicator pill.
-			ui.Box().Style(
-				s.Width(64),
-				s.Height(32),
-				s.Position(s.Relative),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-			).Children(func() {
-				ui.Show(isSelected, func() {
-					ui.Box().Style(
-						s.Position(s.Absolute),
-						s.Insets(0),
-						s.Radius(16),
-						s.Background(colorBrandSoft),
-						ui.Animate(trM3NavPill),
-					)
-				})
+		})
 
-				ui.Box().Style(
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Dynamic(func() s.Attr {
-						if isSelected() {
-							return s.Of(s.TextColor(colorBrandFg), s.Scale(1.08))
-						}
-						return s.Of(s.TextColor(s.Palette.TextMuted), s.Scale(1.0))
-					}),
-					ui.Animate(trM3Pop),
-				).Children(func() {
-					ui.Icon(ic).Style(s.Width(21), s.Height(21))
-				})
-
-				if badgeFn != nil {
-					ui.Show(func() bool { return badgeFn() != "" }, func() {
-						ui.Text(badgeFn).Style(
-							s.Position(s.Absolute),
-							s.Top(-2),
-							s.Right(6),
-							s.Padding(1, 5),
-							s.Radius(999),
-							s.FontSize(10),
-							s.FontWeight(s.Bold),
-							s.Background(colorBrandBg),
-							s.TextColor(colorOnBrand),
-							s.Enter(s.Scale(0.35), s.Opacity(0)),
-							s.Exit(s.Scale(0.35), s.Opacity(0)),
-							ui.Animate(trM3Pop),
-						)
-					})
+	// Material Design 3 pill-scoped feedback (never draws a sharp rectangular box around the tab cell).
+	item.Children(func() {
+		// M3 64x32dp rounded pill slot with matched-geometry sliding active indicator & rounded press state.
+		ui.Box().Style(
+			s.Width(64),
+			s.Height(32),
+			s.Radius(16),
+			s.Position(s.Relative),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Dynamic(func() s.Attr {
+				if pressed.Get() {
+					return s.Scale(0.92)
 				}
+				return s.Scale(1.0)
+			}),
+			ui.Animate(trM3Press),
+		).Children(func() {
+			// Subtle rounded press highlight strictly clipped to the 64x32dp capsule (never a square).
+			ui.Show(func() bool { return pressed.Get() && !isSelected() }, func() {
+				ui.Box().Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.Radius(16),
+					s.Background(colorSubtle),
+					s.Opacity(0.75),
+					s.Enter(s.Scale(0.75), s.Opacity(0)),
+					s.Exit(s.Opacity(0)),
+					ui.Animate(trM3Press),
+				)
 			})
 
-			ui.Text(label).Style(
-				s.FontSize(12),
-				s.NoWrap(true),
-				ui.Animate(trM3Press),
+			ui.Show(isSelected, func() {
+				ui.Box().Style(
+					s.Position(s.Absolute),
+					s.Insets(0),
+					s.Radius(16),
+					s.Background(colorBrandSoft),
+					s.Enter(s.Scale(0.72), s.Opacity(0)),
+					s.Exit(s.Scale(0.78), s.Opacity(0)),
+					ui.Animate(trM3NavPill),
+				)
+			})
+
+			ui.Box().Style(
+				s.Align(s.Center),
+				s.Justify(s.Center),
 				s.Dynamic(func() s.Attr {
 					if isSelected() {
-						return s.Of(s.FontWeight(s.Semibold), s.TextColor(colorBrandFg))
+						return s.Of(s.TextColor(colorBrandFg), s.Scale(1.06))
 					}
-					return s.Of(s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+					return s.Of(s.TextColor(s.Palette.TextMuted), s.Scale(1.0))
 				}),
-			)
+				ui.Animate(trM3Pop),
+			).Children(func() {
+				ui.Icon(ic).Style(s.Width(21), s.Height(21))
+			})
+
+			if badgeFn != nil {
+				ui.Show(func() bool { return badgeFn() != "" }, func() {
+					ui.Text(badgeFn).Style(
+						s.Position(s.Absolute),
+						s.Top(-2),
+						s.Right(6),
+						s.Padding(1, 5),
+						s.Radius(999),
+						s.FontSize(10),
+						s.FontWeight(s.Bold),
+						s.Background(colorBrandBg),
+						s.TextColor(colorOnBrand),
+						s.Enter(s.Scale(0.35), s.Opacity(0)),
+						s.Exit(s.Scale(0.35), s.Opacity(0)),
+						ui.Animate(trM3Pop),
+					)
+				})
+			}
 		})
-	mobile.Ink(item)
+
+		ui.Text(label).Style(
+			s.FontSize(12),
+			s.NoWrap(true),
+			ui.Animate(trM3Press),
+			s.Dynamic(func() s.Attr {
+				if isSelected() {
+					return s.Of(s.FontWeight(s.Semibold), s.TextColor(colorBrandFg))
+				}
+				return s.Of(s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+			}),
+		)
+	})
 }
 
-// mobileLinksTab renders the Material Design 3 Link Parser tab in a single smooth vertical scroll.
+// mobileLinksTab renders the Material Design 3 Link Parser tab with unobstructed top browsing
+// and a thumb-friendly bottom composer dock sitting right above the bottom navigation bar / IME keyboard.
 func (a *App) mobileLinksTab() {
 	visibleMediaCount := ui.NewMemo(func() int {
 		n := 0
@@ -370,27 +403,245 @@ func (a *App) mobileLinksTab() {
 		return len(a.Tweets.Get()) > 0 || len(a.ParseFailures.Get()) > 0
 	})
 
-	ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14, 24, 14), s.Gap(10)).Children(func() {
-			// M3 Link Input Card.
-			ui.Column().Style(styleM3Card, s.Padding(12), s.Gap(9)).Children(func() {
-				ui.TextArea(a.InputText).
-					Lines(2, 3).
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		// Upper unobstructed browsing area (occupies almost the entire viewport).
+		ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Show(hasParsedContent, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14, 16, 14), s.Gap(10)).Children(func() {
+					// Compact results header & batch actions.
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Text("已解析媒体").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+							ui.Text(func() string {
+								return fmt.Sprintf("%d", visibleMediaCount.Get())
+							}).Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+						})
+
+						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							dlAllBtn := ui.ButtonBase().
+								Label("全部下载").
+								Style(styleM3TonalBtn, s.MinHeight(36), s.Padding(0, 13)).
+								Disabled(func() bool { return visibleMediaCount.Get() == 0 }).
+								OnClick(func() {
+									a.Haptic("medium")
+									a.EnqueueAllVisible()
+								}).
+								Children(func() {
+									ui.Icon(iconDownload).Style(s.Width(14), s.Height(14))
+									ui.Text("全部下载")
+								})
+							mobile.Ink(dlAllBtn)
+
+							clrResBtn := ui.ButtonBase().
+								Label("清空列表").
+								Style(styleM3OutlinedBtn, s.MinHeight(36), s.Padding(0, 12)).
+								OnClick(func() {
+									a.Haptic("light")
+									a.ClearParsed()
+								}).
+								Children(func() { ui.Text("清空") })
+							mobile.Ink(clrResBtn)
+						})
+					})
+
+					// Compact M3 Filter Chips for parsed media type.
+					a.mobileMediaTypeChips(a.MediaFilter)
+
+					ui.For(a.ParseFailures, func(f ParseFailure) string { return f.ID }, func(f ParseFailure) {
+						a.parseFailureCard(f)
+					})
+					ui.For(a.Tweets, func(e *ParsedTweetEntry) string { return e.Key }, func(e *ParsedTweetEntry) {
+						a.mobileTweetCard(e)
+					})
+				})
+			}, func() {
+				// Clean centered empty state with thumb-zone one-tap paste shortcut.
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(80, 22, 24, 22),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Gap(12),
+				).Children(func() {
+					ui.Box().Style(
+						s.Width(54),
+						s.Height(54),
+						s.Radius(18),
+						s.Background(colorBrandSoft),
+						s.TextColor(colorBrandFg),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+					).Children(func() {
+						ui.Icon(iconShare).Style(s.Width(24), s.Height(24))
+					})
+					ui.Text("等待解析推文链接").Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+					ui.Text("可在下方直接粘贴 X / Twitter 链接，或在 X App 中点「分享 → 用 XFlow 下载」，视频与 GIF 自动存入系统相册。").
+						Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
+
+					// Convenient thumb-reachable quick actions right above the bottom composer.
+					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Justify(s.Center), s.Gap(8), s.PaddingTop(6)).Children(func() {
+						quickPaste := ui.ButtonBase().
+							Label("一键粘贴链接").
+							Style(styleM3TonalBtn, s.MinHeight(40), s.Padding(0, 16)).
+							OnClick(func() {
+								a.Haptic("light")
+								a.PasteFromClipboard()
+							}).
+							Children(func() {
+								ui.Icon(iconCopy).Style(s.Width(15), s.Height(15))
+								ui.Text("从剪贴板粘贴")
+							})
+						mobile.Ink(quickPaste)
+
+						prefChip := ui.ButtonBase().
+							Label("打开下载偏好").
+							Style(styleM3OutlinedBtn, s.MinHeight(40), s.Padding(0, 14)).
+							OnClick(func() {
+								a.Haptic("light")
+								a.LinkOptionsOpen.Set(true)
+							}).
+							Children(func() {
+								ui.Icon(iconFilter).Style(s.Width(14), s.Height(14))
+								ui.Text(func() string {
+									return a.DefaultQuality.Get() + " · " + a.DefaultGIFMode.Get()
+								}).Style(s.FontSize(12))
+							})
+						mobile.Ink(prefChip)
+					})
+				})
+			})
+		})
+
+		// Bottom thumb-friendly composer dock: always within effortless thumb reach and floats directly above IME keyboard.
+		ui.Column().Label("mobile-links-dock").Style(
+			s.Width(s.Fill),
+			s.Padding(8, 12, 10, 12),
+			s.Background(colorTitleBar),
+			s.BorderWidth(1, 0, 0, 0),
+			s.BorderColor(colorBorder),
+			s.Gap(6),
+			s.Shrink(0),
+		).Children(func() {
+			ui.Show(func() bool { return a.Parsing.Get() && a.ParseProgress.Get() != "" }, func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 6)).Children(func() {
+					ui.Spinner().Label("正在解析推文")
+					ui.Text(a.ParseProgress).Style(styleMetaText, s.MaxLines(1))
+				})
+			})
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.MinHeight(48),
+				s.Padding(4, 6, 4, 6),
+				s.Radius(24),
+				s.Background(colorCard),
+				s.BorderWidth(1),
+				s.BorderColor(colorBorderStrong),
+				s.Shadow(shadowSoft),
+				s.Align(s.Center),
+				s.Gap(5),
+			).Children(func() {
+				pasteBtn := ui.ButtonBase().
+					Label("剪贴板粘贴").
+					Style(
+						s.Width(36),
+						s.Height(36),
+						s.Radius(18),
+						s.Position(s.Relative),
+						s.Overflow(s.Clip),
+						s.Background(colorSubtle),
+						s.TextColor(s.Palette.Text),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Shrink(0),
+						s.HitSlop(4),
+						s.Pressed(s.Scale(0.90)),
+						ui.Animate(trM3Press),
+					).
+					OnClick(func() {
+						a.Haptic("light")
+						a.PasteFromClipboard()
+					}).
+					Children(func() {
+						ui.Icon(iconCopy).Style(s.Width(16), s.Height(16))
+					})
+				mobile.Ink(pasteBtn)
+
+				ui.TextInputBase(a.InputText).
 					Keyboard(ui.KeyboardURL).
 					ReturnKey(ui.ReturnGo).
-					Placeholder("粘贴 X / Twitter 推文链接，或直接从 X App 分享过来…").
+					Placeholder("粘贴 X 推文链接…").
 					OnSubmit(func() {
 						if !a.Parsing.Peek() {
 							a.Haptic("light")
 							a.ParseInput()
 						}
 					}).
-					Style(s.Width(s.Fill))
+					Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.MinHeight(36),
+						s.Padding(8, 4),
+						s.Overflow(s.Clip),
+						s.FontSize(14),
+						s.TextColor(s.Palette.Text),
+					)
 
-				// Primary 48dp M3 Filled CTA.
+				ui.Show(func() bool { return a.InputText.Get() != "" }, func() {
+					clrBtn := ui.ButtonBase().
+						Label("清空").
+						Style(
+							s.Width(28),
+							s.Height(28),
+							s.Radius(14),
+							s.Background(colorSubtle),
+							s.TextColor(s.Palette.TextMuted),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Shrink(0),
+							s.HitSlop(5),
+							s.Pressed(s.Scale(0.88)),
+							ui.Animate(trM3Press),
+						).
+						OnClick(func() {
+							a.Haptic("light")
+							a.ClearInput()
+						}).
+						Children(func() {
+							ui.Icon(iconClose).Style(s.Width(12), s.Height(12))
+						})
+					mobile.Ink(clrBtn)
+				})
+
+				optBtn := ui.ButtonBase().
+					Label("下载选项").
+					Style(
+						s.Width(36),
+						s.Height(36),
+						s.Radius(18),
+						s.Position(s.Relative),
+						s.Overflow(s.Clip),
+						s.Background(colorSubtle),
+						s.TextColor(s.Palette.Text),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Shrink(0),
+						s.HitSlop(4),
+						s.Pressed(s.Scale(0.90)),
+						ui.Animate(trM3Press),
+					).
+					OnClick(func() {
+						a.Haptic("light")
+						a.LinkOptionsOpen.Set(true)
+					}).
+					Children(func() {
+						ui.Icon(iconFilter).Style(s.Width(16), s.Height(16))
+					})
+				mobile.Ink(optBtn)
+
 				parseBtn := ui.ButtonBase().
 					Label("解析链接").
-					Style(styleM3FilledBtn, s.MinHeight(44), s.Width(s.Fill)).
+					Style(styleM3FilledBtn, s.MinHeight(38), s.Padding(0, 14), s.Radius(19), s.Shrink(0)).
 					Disabled(func() bool {
 						return a.Parsing.Get() || strings.TrimSpace(a.InputText.Get()) == ""
 					}).
@@ -402,131 +653,16 @@ func (a *App) mobileLinksTab() {
 						ui.Show(a.Parsing, func() {
 							ui.Spinner().Label("正在解析推文")
 						}, func() {
-							ui.Icon(iconSparkles).Style(s.Width(16), s.Height(16))
+							ui.Icon(iconSparkles).Style(s.Width(15), s.Height(15))
 						})
 						ui.Text(func() string {
 							if a.Parsing.Get() {
-								if p := a.ParseProgress.Get(); p != "" {
-									return p
-								}
-								return "解析中…"
+								return "解析中"
 							}
-							return "解析链接"
-						})
+							return "解析"
+						}).Style(s.FontSize(13), s.FontWeight(s.Semibold))
 					})
 				mobile.Ink(parseBtn)
-
-				// Secondary 40dp Tonal / Outlined actions.
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					pasteBtn := ui.ButtonBase().
-						Label("剪贴板粘贴").
-						Style(styleM3TonalBtn, s.MinHeight(40), s.Grow(1)).
-						OnClick(func() {
-							a.Haptic("light")
-							a.PasteFromClipboard()
-						}).
-						Children(func() {
-							ui.Icon(iconCopy).Style(s.Width(15), s.Height(15))
-							ui.Text("剪贴板粘贴")
-						})
-					mobile.Ink(pasteBtn)
-
-					clearBtn := ui.ButtonBase().
-						Label("清空").
-						Style(styleM3OutlinedBtn, s.MinHeight(40), s.MinWidth(80)).
-						Disabled(func() bool { return a.InputText.Get() == "" }).
-						OnClick(func() {
-							a.Haptic("light")
-							a.ClearInput()
-						}).
-						Children(func() { ui.Text("清空") })
-					mobile.Ink(clearBtn)
-				})
-
-				// Compact quality / GIF / quote preference controls.
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-					ui.Select(a.DefaultQuality, []string{QualityBest, Quality1080p, Quality720p, Quality480p}).
-						Label("默认清晰度")
-					ui.Select(a.DefaultGIFMode, []string{GIFModeGIF, GIFModeMP4}).
-						Label("默认 GIF 格式")
-					ui.Show(func() bool { return a.DefaultGIFMode.Get() == GIFModeGIF }, func() {
-						ui.Select(a.GIFPresetLabel, []string{
-							gifconv.PresetBalanced.DisplayLabel(),
-							gifconv.PresetHigh.DisplayLabel(),
-							gifconv.PresetCompact.DisplayLabel(),
-						}).Label("GIF 转码规格")
-					})
-					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Text("引用推文").Style(styleCompactLabel)
-						mobile.Switch(a.IncludeQuote, "引用推文")
-					})
-				})
-			})
-
-			// Parsed results or Android Share Target onboarding empty state.
-			ui.Show(hasParsedContent, func() {
-				// Results header & batch actions.
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text("已解析媒体").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-						ui.Text(func() string {
-							return fmt.Sprintf("%d", visibleMediaCount.Get())
-						}).Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
-					})
-
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						dlAllBtn := ui.ButtonBase().
-							Label("全部下载").
-							Style(styleM3TonalBtn, s.MinHeight(38), s.Padding(0, 14)).
-							Disabled(func() bool { return visibleMediaCount.Get() == 0 }).
-							OnClick(func() {
-								a.Haptic("medium")
-								a.EnqueueAllVisible()
-							}).
-							Children(func() {
-								ui.Icon(iconDownload).Style(s.Width(14), s.Height(14))
-								ui.Text("全部下载")
-							})
-						mobile.Ink(dlAllBtn)
-
-						clrResBtn := ui.ButtonBase().
-							Label("清空列表").
-							Style(styleM3OutlinedBtn, s.MinHeight(38), s.Padding(0, 12)).
-							OnClick(func() {
-								a.Haptic("light")
-								a.ClearParsed()
-							}).
-							Children(func() { ui.Text("清空") })
-						mobile.Ink(clrResBtn)
-					})
-				})
-
-				// M3 Filter Chips for parsed media type.
-				a.mobileMediaTypeChips(a.MediaFilter)
-
-				ui.For(a.ParseFailures, func(f ParseFailure) string { return f.ID }, func(f ParseFailure) {
-					a.parseFailureCard(f)
-				})
-				ui.For(a.Tweets, func(e *ParsedTweetEntry) string { return e.Key }, func(e *ParsedTweetEntry) {
-					a.mobileTweetCard(e)
-				})
-			}, func() {
-				ui.Column().Style(styleM3TonalCard, s.Align(s.Center), s.Padding(24, 18), s.Gap(10)).Children(func() {
-					ui.Box().Style(
-						s.Width(52),
-						s.Height(52),
-						s.Radius(16),
-						s.Background(colorBrandSoft),
-						s.TextColor(colorBrandFg),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-					).Children(func() {
-						ui.Icon(iconShare).Style(s.Width(24), s.Height(24))
-					})
-					ui.Text("等待解析推文链接").Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-					ui.Text("支持在官方 X App 中点「分享 → 用 XFlow 下载」直达解析，视频、GIF 与高清图片自动保存至系统相册。").
-						Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
-				})
 			})
 		})
 	})
@@ -826,9 +962,8 @@ func (a *App) mobileMediaItemCard(row *MediaRow) {
 	})
 }
 
-// mobileAccountTab renders the Material Design 3 Account Media Explorer with pill search bar,
-// compact filter strip + filter bottom sheet, pull-to-refresh responsive GridView (2-col phone / 3-4-col tablet),
-// and sticky selection/pagination bar.
+// mobileAccountTab renders the Material Design 3 Account Media Explorer with unobstructed top media browsing
+// and a thumb-friendly bottom search & filter dock sitting right above the bottom nav bar / IME keyboard.
 func (a *App) mobileAccountTab() {
 	filtered := ui.NewMemoFunc(func() []*MediaRow {
 		return a.FilteredAccountRows()
@@ -862,184 +997,59 @@ func (a *App) mobileAccountTab() {
 		return n
 	})
 
+	hasAccountContext := ui.NewMemo(func() bool {
+		return a.AccountProfile.Get() != nil || len(a.AccountRows.Get()) > 0
+	})
+
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
-		// Top search & compact controls container.
-		ui.Column().Style(s.Width(s.Fill), s.Padding(12, 12, 8, 12), s.Gap(8), s.Shrink(0)).Children(func() {
-			// M3 Search Bar pill.
-			ui.Row().Style(styleM3SearchBar).Children(func() {
-				ui.Icon(iconSearch).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-				ui.TextInput(a.AccountInput).
-					Keyboard(ui.KeyboardURL).
-					ReturnKey(ui.ReturnSearch).
-					Placeholder("输入账号（@SpaceX 或主页链接）").
-					OnSubmit(func() {
-						if !a.AccountLoading.Peek() {
-							a.Haptic("light")
-							a.FetchAccount()
+		// Ultra-compact top context strip: only shown once a profile or media list is loaded so empty state stays clean
+		// and active browsing maximizes vertical space for works.
+		ui.Show(hasAccountContext, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 12, 6, 12), s.Gap(6), s.Shrink(0)).Children(func() {
+				ui.Show(func() bool { return a.AccountProfile.Get() != nil }, func() {
+					a.mobileAccountProfileBanner()
+				})
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(6)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(5)).Children(func() {
+						for idx, lbl := range []string{"全部", "视频", "GIF", "图片"} {
+							i := idx
+							text := lbl
+							active := func() bool { return a.AccountTypeFlt.Get() == i }
+							chip := ui.ButtonBase().
+								Label("账号类型:"+text).
+								Style(
+									styleM3FilterChip,
+									s.MinHeight(30),
+									s.Padding(0, 10),
+									s.When(active, styleM3FilterChipActive),
+								).
+								OnClick(func() {
+									a.Haptic("selection")
+									a.AccountTypeFlt.Set(i)
+								}).
+								Children(func() { ui.Text(text).Style(s.FontSize(12)) })
+							mobile.Ink(chip)
 						}
-					}).
-					Style(s.Grow(1), s.MinWidth(0))
+					})
 
-				fetchBtn := ui.ButtonBase().
-					Label("抓取媒体").
-					Style(styleM3FilledBtn, s.MinHeight(40), s.Padding(0, 14), s.Radius(20), s.Shrink(0)).
-					Disabled(func() bool {
-						return a.AccountLoading.Get() || strings.TrimSpace(a.AccountInput.Get()) == ""
-					}).
-					OnClick(func() {
-						a.Haptic("light")
-						a.FetchAccount()
-					}).
-					Children(func() {
-						ui.Show(a.AccountLoading, func() {
-							ui.Spinner().Label("正在抓取账号媒体")
-						}, func() {
-							ui.Text("抓取").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+					ui.Show(func() bool { return len(a.AccountRows.Get()) > 0 }, func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Text(func() string {
+								return fmt.Sprintf("显示 %d / 共 %d 项", len(filtered.Get()), len(a.AccountRows.Get()))
+							}).Style(styleMetaText)
+
+							selAll := ui.ButtonBase().
+								Label("全选当前").
+								Style(styleM3OutlinedBtn, s.MinHeight(30), s.Padding(0, 10)).
+								Disabled(func() bool { return len(filtered.Get()) == 0 }).
+								OnClick(func() {
+									a.Haptic("selection")
+									a.SelectAllAccountVisible()
+								}).
+								Children(func() { ui.Text("全选").Style(s.FontSize(11)) })
+							mobile.Ink(selAll)
 						})
-					})
-				mobile.Ink(fetchBtn)
-			})
-
-			// Quick-try chips + compact login hint.
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(6)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-					for _, sample := range []string{"@SpaceX", "@NASA", "@golang"} {
-						h := sample
-						chip := ui.ButtonBase().
-							Label(h).
-							Style(styleM3FilterChip, s.MinHeight(32), s.Padding(0, 10), s.Radius(16)).
-							OnClick(func() {
-								a.Haptic("selection")
-								a.QuickFetchAccount(h)
-							}).
-							Children(func() { ui.Text(h).Style(s.FontSize(12)) })
-						mobile.Ink(chip)
-					}
-				})
-
-				ui.Show(a.AuthLoggedIn, func() {
-					ui.Row().Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg), s.Align(s.Center), s.Gap(4)).Children(func() {
-						ui.Icon(iconShieldCheck).Style(s.Width(11), s.Height(11))
-						ui.Text("已强制登录态抓取")
-					})
-				}, func() {
-					loginHint := ui.ButtonBase().
-						Label("一键登录 X 解锁完整抓取").
-						Style(styleM3FilterChip, styleM3FilterChipActive, s.MinHeight(32), s.Padding(0, 10), s.Radius(16)).
-						OnClick(func() {
-							a.Haptic("light")
-							a.HandleAuthButtonClick()
-						}).
-						Children(func() {
-							ui.Icon(iconLogin).Style(s.Width(12), s.Height(12))
-							ui.Text("登录解锁完整历史").Style(s.FontSize(11))
-						})
-					mobile.Ink(loginHint)
-				})
-			})
-
-			// Account fetch error banner with direct X browser inspect button when logged in.
-			ui.Show(func() bool { return a.AccountError.Get() != "" }, func() {
-				ui.Column().Style(styleErrorCard, s.Align(s.Start), s.Gap(6)).Children(func() {
-					ui.Text(a.AccountError).Style(s.FontSize(12), s.TextColor(colorErrFg), s.MaxLines(3))
-					ui.Show(a.AuthLoggedIn, func() {
-						openXBtn := ui.ButtonBase().
-							Label("打开此 X 页面查看").
-							Style(styleM3OutlinedBtn, s.MinHeight(36), s.Padding(0, 12)).
-							OnClick(func() {
-								a.Haptic("light")
-								a.OpenCurrentAccountInXBrowser()
-							}).
-							Children(func() {
-								ui.Icon(iconGlobe).Style(s.Width(13), s.Height(13))
-								ui.Text("在内置 X 打开此页").Style(s.FontSize(12))
-							})
-						mobile.Ink(openXBtn)
-					})
-				})
-			})
-
-			// Compact profile header once loaded.
-			ui.Show(func() bool { return a.AccountProfile.Get() != nil }, func() {
-				a.mobileAccountProfileBanner()
-			})
-
-			// Compact M3 type chips + Filter Sheet button + count/select controls.
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(6)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-					for idx, lbl := range []string{"全部", "视频", "GIF", "图片"} {
-						i := idx
-						text := lbl
-						active := func() bool { return a.AccountTypeFlt.Get() == i }
-						chip := ui.ButtonBase().
-							Label("账号类型:"+text).
-							Style(
-								styleM3FilterChip,
-								s.MinHeight(34),
-								s.Padding(0, 11),
-								s.When(active, styleM3FilterChipActive),
-							).
-							OnClick(func() {
-								a.Haptic("selection")
-								a.AccountTypeFlt.Set(i)
-							}).
-							Children(func() { ui.Text(text) })
-						mobile.Ink(chip)
-					}
-				})
-
-				fltBtn := ui.ButtonBase().
-					Label("筛选与排序").
-					Style(
-						styleM3FilterChip,
-						s.MinHeight(34),
-						s.Padding(0, 12),
-						s.When(func() bool { return activeAdvancedFilters.Get() > 0 }, styleM3FilterChipActive),
-					).
-					OnClick(func() {
-						a.Haptic("light")
-						a.AccountFilterOpen.Set(true)
-					}).
-					Children(func() {
-						ui.Icon(iconFilter).Style(s.Width(14), s.Height(14))
-						ui.Text(func() string {
-							if n := activeAdvancedFilters.Get(); n > 0 {
-								return fmt.Sprintf("筛选 (%d)", n)
-							}
-							return "筛选"
-						})
-					})
-				mobile.Ink(fltBtn)
-			})
-
-			ui.Show(func() bool { return len(a.AccountRows.Get()) > 0 }, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Text(func() string {
-						return fmt.Sprintf("显示 %d / 共 %d 项", len(filtered.Get()), len(a.AccountRows.Get()))
-					}).Style(styleMetaText)
-
-					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						selAll := ui.ButtonBase().
-							Label("全选当前").
-							Style(styleM3OutlinedBtn, s.MinHeight(32), s.Padding(0, 10)).
-							Disabled(func() bool { return len(filtered.Get()) == 0 }).
-							OnClick(func() {
-								a.Haptic("selection")
-								a.SelectAllAccountVisible()
-							}).
-							Children(func() { ui.Text("全选").Style(s.FontSize(12)) })
-						mobile.Ink(selAll)
-
-						clrSel := ui.ButtonBase().
-							Label("取消全选").
-							Style(styleM3OutlinedBtn, s.MinHeight(32), s.Padding(0, 10)).
-							Disabled(func() bool { return selectedCount.Get() == 0 }).
-							OnClick(func() {
-								a.Haptic("light")
-								a.ClearAccountSelection()
-							}).
-							Children(func() { ui.Text("清空选区").Style(s.FontSize(12)) })
-						mobile.Ink(clrSel)
 					})
 				})
 			})
@@ -1086,11 +1096,17 @@ func (a *App) mobileAccountTab() {
 					a.FetchAccount()
 				}).
 				Children(func() {
-					ui.Column().Style(styleEmptyBox, s.Padding(32, 20)).Children(func() {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(80, 22, 24, 22),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Gap(12),
+					).Children(func() {
 						ui.Box().Style(
-							s.Width(52),
-							s.Height(52),
-							s.Radius(16),
+							s.Width(54),
+							s.Height(54),
+							s.Radius(18),
 							s.Background(colorBrandSoft),
 							s.TextColor(colorBrandFg),
 							s.Align(s.Center),
@@ -1103,103 +1119,321 @@ func (a *App) mobileAccountTab() {
 								return "当前筛选条件下无匹配媒体"
 							}
 							return "按账号浏览并批量下载媒体"
-						}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+						}).Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 						ui.Text(func() string {
 							if len(a.AccountRows.Get()) > 0 {
-								return "点击上方「筛选」放宽时长、分辨率或关键词条件"
+								return "点击下方筛选按钮放宽时长、分辨率或关键词条件"
 							}
-							return "输入任意 X 用户名，或从 X App 分享账号主页链接过来，支持下拉刷新与一键预览"
+							return "在下方输入任意 X 用户名，或从 X App 分享主页链接过来，支持下拉刷新与一键预览"
 						}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
+
+						ui.Show(func() bool { return len(a.AccountRows.Get()) > 0 }, func() {
+							resetBtn := ui.ButtonBase().
+								Label("重置筛选").
+								Style(styleM3TonalBtn, s.MinHeight(38), s.Padding(0, 16)).
+								OnClick(func() {
+									a.Haptic("light")
+									a.AccountTypeFlt.Set(FilterAll)
+									a.AccountDurFlt.Set(DurFilterAll)
+									a.AccountResFlt.Set(ResFilterAll)
+									a.AccountSort.Set(SortNewest)
+									a.AccountKeyword.Set("")
+								}).
+								Children(func() { ui.Text("重置所有筛选") })
+							mobile.Ink(resetBtn)
+						}, func() {
+							// Thumb-reachable quick sample accounts + login status pill hovering cleanly above the bottom dock.
+							ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Justify(s.Center), s.Gap(6), s.PaddingTop(6)).Children(func() {
+								for _, sample := range []string{"@SpaceX", "@NASA", "@golang"} {
+									h := sample
+									chip := ui.ButtonBase().
+										Label(h).
+										Style(styleM3FilterChip, s.MinHeight(34), s.Padding(0, 12), s.Radius(17)).
+										OnClick(func() {
+											a.Haptic("selection")
+											a.QuickFetchAccount(h)
+										}).
+										Children(func() { ui.Text(h).Style(s.FontSize(12)) })
+									mobile.Ink(chip)
+								}
+							})
+
+							ui.Box().Style(s.PaddingTop(2)).Children(func() {
+								ui.Show(a.AuthLoggedIn, func() {
+									ui.Row().Style(stylePill, s.Background(colorOkBg), s.TextColor(colorOkFg), s.Align(s.Center), s.Gap(4)).Children(func() {
+										ui.Icon(iconShieldCheck).Style(s.Width(11), s.Height(11))
+										ui.Text("已强制登录态抓取")
+									})
+								}, func() {
+									loginHint := ui.ButtonBase().
+										Label("一键登录 X 解锁完整抓取").
+										Style(styleM3FilterChip, styleM3FilterChipActive, s.MinHeight(34), s.Padding(0, 12), s.Radius(17)).
+										OnClick(func() {
+											a.Haptic("light")
+											a.HandleAuthButtonClick()
+										}).
+										Children(func() {
+											ui.Icon(iconLogin).Style(s.Width(12), s.Height(12))
+											ui.Text("登录解锁完整历史").Style(s.FontSize(12))
+										})
+									mobile.Ink(loginHint)
+								})
+							})
+						})
 					})
 				})
 		})
 
-		// Sticky bottom selection bar OR pagination bar with M3 slide-up spring transitions.
-		ui.Show(func() bool { return selectedCount.Get() > 0 }, func() {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(10, 14),
-				s.Background(colorCard),
-				s.BorderWidth(1, 0, 0, 0),
-				s.BorderColor(colorBorder),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.Gap(10),
-				s.Shrink(0),
-				s.Enter(s.Opacity(0), s.Y(22)),
-				s.Exit(s.Opacity(0), s.Y(22)),
-				ui.Animate(trM3Bar),
-			).Children(func() {
-				ui.Text(func() string {
-					return fmt.Sprintf("已选择 %d 项", selectedCount.Get())
-				}).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-
-				dlSelBtn := ui.ButtonBase().
-					Label("批量下载已选").
-					Style(styleM3FilledBtn, s.MinHeight(44), s.Padding(0, 18)).
-					OnClick(func() {
-						a.Haptic("medium")
-						a.EnqueueSelectedAccountMedia()
-					}).
-					Children(func() {
-						ui.Icon(iconDownload).Style(s.Width(16), s.Height(16))
-						ui.Text(func() string {
-							return fmt.Sprintf("批量下载 (%d)", selectedCount.Get())
-						})
+		// Bottom thumb-friendly dock: hosts fetch errors, batch selection OR pagination + floating search capsule.
+		// Sits right above the bottom nav bar for effortless one-hand reach and floats above the soft keyboard when typing.
+		ui.Column().Label("mobile-account-dock").Style(
+			s.Width(s.Fill),
+			s.Padding(8, 12, 10, 12),
+			s.Background(colorTitleBar),
+			s.BorderWidth(1, 0, 0, 0),
+			s.BorderColor(colorBorder),
+			s.Gap(6),
+			s.Shrink(0),
+		).Children(func() {
+			// Account fetch error banner with direct X browser inspect button when logged in.
+			ui.Show(func() bool { return a.AccountError.Get() != "" }, func() {
+				ui.Column().Style(styleErrorCard, s.Align(s.Start), s.Gap(6)).Children(func() {
+					ui.Text(a.AccountError).Style(s.FontSize(12), s.TextColor(colorErrFg), s.MaxLines(3))
+					ui.Show(a.AuthLoggedIn, func() {
+						openXBtn := ui.ButtonBase().
+							Label("打开此 X 页面查看").
+							Style(styleM3OutlinedBtn, s.MinHeight(34), s.Padding(0, 12)).
+							OnClick(func() {
+								a.Haptic("light")
+								a.OpenCurrentAccountInXBrowser()
+							}).
+							Children(func() {
+								ui.Icon(iconGlobe).Style(s.Width(13), s.Height(13))
+								ui.Text("在内置 X 打开此页").Style(s.FontSize(12))
+							})
+						mobile.Ink(openXBtn)
 					})
-				mobile.Ink(dlSelBtn)
+				})
 			})
-		}, func() {
-			ui.Show(func() bool { return a.AccountCursor.Get() != "" }, func() {
+
+			ui.Show(func() bool { return selectedCount.Get() > 0 }, func() {
+				// Batch selection action bar in thumb zone.
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(8, 12),
-					s.Background(colorCard2),
-					s.BorderWidth(1, 0, 0, 0),
-					s.BorderColor(colorBorder),
 					s.Align(s.Center),
 					s.Justify(s.SpaceBetween),
 					s.Gap(8),
-					s.Shrink(0),
-					s.Enter(s.Opacity(0), s.Y(18)),
-					s.Exit(s.Opacity(0), s.Y(18)),
+					s.Enter(s.Opacity(0), s.Y(14)),
+					s.Exit(s.Opacity(0), s.Y(14)),
 					ui.Animate(trM3Bar),
 				).Children(func() {
-					moreBtn := ui.ButtonBase().
-						Label("加载下一页").
-						Style(styleM3OutlinedBtn, s.MinHeight(40), s.Grow(1)).
-						Disabled(a.AccountMoreBusy).
-						OnClick(func() {
-							a.Haptic("light")
-							a.LoadMoreAccountMedia()
-						}).
-						Children(func() {
-							ui.Text(func() string {
-								if a.AccountMoreBusy.Get() {
-									return "加载中…"
-								}
-								return "加载下一页"
-							})
-						})
-					mobile.Ink(moreBtn)
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(func() string {
+							return fmt.Sprintf("已选择 %d 项", selectedCount.Get())
+						}).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 
-					more3Btn := ui.ButtonBase().
-						Label("连续多抓 3 页").
-						Style(styleM3TonalBtn, s.MinHeight(40), s.Grow(1)).
-						Disabled(a.AccountMoreBusy).
+						clrSel := ui.ButtonBase().
+							Label("取消全选").
+							Style(styleM3OutlinedBtn, s.MinHeight(36), s.Padding(0, 12)).
+							OnClick(func() {
+								a.Haptic("light")
+								a.ClearAccountSelection()
+							}).
+							Children(func() { ui.Text("清空选区").Style(s.FontSize(12)) })
+						mobile.Ink(clrSel)
+					})
+
+					dlSelBtn := ui.ButtonBase().
+						Label("批量下载已选").
+						Style(styleM3FilledBtn, s.MinHeight(42), s.Padding(0, 16)).
 						OnClick(func() {
-							a.Haptic("light")
-							a.LoadMoreAccountPages(3)
+							a.Haptic("medium")
+							a.EnqueueSelectedAccountMedia()
 						}).
 						Children(func() {
+							ui.Icon(iconDownload).Style(s.Width(15), s.Height(15))
 							ui.Text(func() string {
-								if a.AccountMoreBusy.Get() {
-									return "抓取中…"
-								}
-								return "多抓 3 页"
+								return fmt.Sprintf("批量下载 (%d)", selectedCount.Get())
 							})
 						})
-					mobile.Ink(more3Btn)
+					mobile.Ink(dlSelBtn)
+				})
+			}, func() {
+				// Optional slim pagination strip right above the bottom search capsule.
+				ui.Show(func() bool { return a.AccountCursor.Get() != "" }, func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Enter(s.Opacity(0), s.Y(10)),
+						s.Exit(s.Opacity(0), s.Y(10)),
+						ui.Animate(trM3Bar),
+					).Children(func() {
+						moreBtn := ui.ButtonBase().
+							Label("加载下一页").
+							Style(styleM3OutlinedBtn, s.MinHeight(34), s.Grow(1)).
+							Disabled(a.AccountMoreBusy).
+							OnClick(func() {
+								a.Haptic("light")
+								a.LoadMoreAccountMedia()
+							}).
+							Children(func() {
+								ui.Text(func() string {
+									if a.AccountMoreBusy.Get() {
+										return "加载中…"
+									}
+									return "加载下一页"
+								}).Style(s.FontSize(12))
+							})
+						mobile.Ink(moreBtn)
+
+						more3Btn := ui.ButtonBase().
+							Label("连续多抓 3 页").
+							Style(styleM3TonalBtn, s.MinHeight(34), s.Grow(1)).
+							Disabled(a.AccountMoreBusy).
+							OnClick(func() {
+								a.Haptic("light")
+								a.LoadMoreAccountPages(3)
+							}).
+							Children(func() {
+								ui.Text(func() string {
+									if a.AccountMoreBusy.Get() {
+										return "抓取中…"
+									}
+									return "多抓 3 页"
+								}).Style(s.FontSize(12))
+							})
+						mobile.Ink(more3Btn)
+					})
+				})
+
+				// Sleek thumb-zone M3 Search Capsule: Filter button + @handle input + Fetch pill.
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.MinHeight(48),
+					s.Padding(4, 6, 4, 6),
+					s.Radius(24),
+					s.Background(colorCard),
+					s.BorderWidth(1),
+					s.BorderColor(colorBorderStrong),
+					s.Shadow(shadowSoft),
+					s.Align(s.Center),
+					s.Gap(6),
+				).Children(func() {
+					fltBtn := ui.ButtonBase().
+						Label("筛选与排序").
+						Style(
+							s.Width(36),
+							s.Height(36),
+							s.Radius(18),
+							s.Position(s.Relative),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Shrink(0),
+							s.HitSlop(4),
+							s.Pressed(s.Scale(0.90)),
+							ui.Animate(trM3Press),
+							s.Dynamic(func() s.Attr {
+								if activeAdvancedFilters.Get() > 0 {
+									return s.Of(s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+								}
+								return s.Of(s.Background(colorSubtle), s.TextColor(s.Palette.Text))
+							}),
+						).
+						OnClick(func() {
+							a.Haptic("light")
+							a.AccountFilterOpen.Set(true)
+						}).
+						Children(func() {
+							ui.Icon(iconFilter).Style(s.Width(16), s.Height(16))
+							ui.Show(func() bool { return activeAdvancedFilters.Get() > 0 }, func() {
+								ui.Text(func() string {
+									return fmt.Sprintf("%d", activeAdvancedFilters.Get())
+								}).Style(
+									s.Position(s.Absolute),
+									s.Top(-3),
+									s.Right(-3),
+									s.Padding(0, 4),
+									s.Radius(999),
+									s.FontSize(9),
+									s.FontWeight(s.Bold),
+									s.Background(colorBrandBg),
+									s.TextColor(colorOnBrand),
+								)
+							})
+						})
+					mobile.Ink(fltBtn)
+
+					ui.TextInputBase(a.AccountInput).
+						Keyboard(ui.KeyboardURL).
+						ReturnKey(ui.ReturnSearch).
+						Placeholder("输入 @账号 或主页链接…").
+						OnSubmit(func() {
+							if !a.AccountLoading.Peek() {
+								a.Haptic("light")
+								a.FetchAccount()
+							}
+						}).
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.MinHeight(36),
+							s.Padding(8, 4),
+							s.Overflow(s.Clip),
+							s.FontSize(14),
+							s.TextColor(s.Palette.Text),
+						)
+
+					ui.Show(func() bool { return a.AccountInput.Get() != "" }, func() {
+						clrInput := ui.ButtonBase().
+							Label("清空账号输入").
+							Style(
+								s.Width(28),
+								s.Height(28),
+								s.Radius(14),
+								s.Background(colorSubtle),
+								s.TextColor(s.Palette.TextMuted),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Shrink(0),
+								s.HitSlop(5),
+								s.Pressed(s.Scale(0.88)),
+								ui.Animate(trM3Press),
+							).
+							OnClick(func() {
+								a.Haptic("light")
+								a.AccountInput.Set("")
+							}).
+							Children(func() {
+								ui.Icon(iconClose).Style(s.Width(12), s.Height(12))
+							})
+						mobile.Ink(clrInput)
+					})
+
+					fetchBtn := ui.ButtonBase().
+						Label("抓取媒体").
+						Style(styleM3FilledBtn, s.MinHeight(38), s.Padding(0, 14), s.Radius(19), s.Shrink(0)).
+						Disabled(func() bool {
+							return a.AccountLoading.Get() || strings.TrimSpace(a.AccountInput.Get()) == ""
+						}).
+						OnClick(func() {
+							a.Haptic("light")
+							a.FetchAccount()
+						}).
+						Children(func() {
+							ui.Show(a.AccountLoading, func() {
+								ui.Spinner().Label("正在抓取账号媒体")
+							}, func() {
+								ui.Icon(iconSearch).Style(s.Width(14), s.Height(14))
+							})
+							ui.Text(func() string {
+								if a.AccountLoading.Get() {
+									return "抓取中"
+								}
+								return "抓取"
+							}).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+						})
+					mobile.Ink(fetchBtn)
 				})
 			})
 		})
@@ -1209,34 +1443,34 @@ func (a *App) mobileAccountTab() {
 func (a *App) mobileAccountProfileBanner() {
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Padding(10, 12),
-		s.Radius(14),
+		s.Padding(8, 10),
+		s.Radius(12),
 		s.Background(colorCard),
 		s.BorderWidth(1),
 		s.BorderColor(colorBorder),
 		s.Align(s.Center),
 		s.Gap(10),
-		s.Enter(s.Opacity(0), s.Y(10), s.Scale(0.97)),
+		s.Enter(s.Opacity(0), s.Y(8), s.Scale(0.98)),
 		ui.Animate(trM3Card),
 	).Children(func() {
 		ui.Box().Style(
-			s.Width(38),
-			s.Height(38),
+			s.Width(34),
+			s.Height(34),
 			s.Shrink(0),
-			s.Radius(19),
+			s.Radius(17),
 			s.Background(colorBrandSoft),
 			s.Overflow(s.Clip),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 		).Children(func() {
 			ui.Show(func() bool { return a.AccountAvatar.Get() != nil }, func() {
-				ui.Image(a.AccountAvatar).Fit(ui.Cover).Style(s.Width(38), s.Height(38))
+				ui.Image(a.AccountAvatar).Fit(ui.Cover).Style(s.Width(34), s.Height(34))
 			}, func() {
-				ui.Icon(iconUser).Style(s.Width(17), s.Height(17), s.TextColor(colorBrandFg))
+				ui.Icon(iconUser).Style(s.Width(16), s.Height(16), s.TextColor(colorBrandFg))
 			})
 		})
 
-		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Text(func() string {
 					if p := a.AccountProfile.Get(); p != nil {
@@ -1246,7 +1480,7 @@ func (a *App) mobileAccountProfileBanner() {
 						return p.ScreenName
 					}
 					return ""
-				}).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.MaxLines(1))
+				}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.MaxLines(1))
 				ui.Text(func() string {
 					if p := a.AccountProfile.Get(); p != nil && p.ScreenName != "" {
 						return "@" + p.ScreenName
@@ -1999,7 +2233,7 @@ func (a *App) mobileSettingsSheet() {
 					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(4, 16)).Children(func() {
-						ui.Text("XFlow v2.3.0 · Material Design 3").Style(styleMetaText)
+						ui.Text("XFlow v2.3.1 · Material Design 3").Style(styleMetaText)
 					})
 				})
 			})
@@ -2164,6 +2398,78 @@ func (a *App) mobileAuthSheet() {
 								Children(func() { ui.Text("导入并启用") })
 							mobile.Ink(impBtn)
 						})
+					})
+				})
+			})
+		})
+	})
+}
+
+// mobileLinkOptionsSheet renders the Material Design 3 Download Preferences Bottom Sheet
+// opened from the thumb-friendly bottom composer dock on the Link Parser tab.
+func (a *App) mobileLinkOptionsSheet() {
+	c := ui.Current()
+	mobile.Sheet(a.LinkOptionsOpen, mobile.SheetOptions{
+		DetentsFunc: adaptiveSheetDetents(c, []float32{0.56, 0.80}),
+		Background:  colorCard,
+		Label:       "下载偏好",
+	}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 16, 12, 16),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(colorBorder),
+				s.Shrink(0),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Icon(iconFilter).Style(s.Width(18), s.Height(18), s.TextColor(colorBrandFg))
+					ui.Text("解析与下载偏好").Style(s.FontSize(18), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+				})
+				doneBtn := ui.ButtonBase().
+					Label("完成下载偏好").
+					Style(styleM3TonalBtn, s.MinHeight(38), s.Padding(0, 16)).
+					OnClick(func() {
+						a.Haptic("light")
+						a.LinkOptionsOpen.Set(false)
+					}).
+					Children(func() { ui.Text("完成") })
+				mobile.Ink(doneBtn)
+			})
+
+			ui.ScrollView().KeyboardDismiss().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(14)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.Text("默认视频清晰度").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						ui.Select(a.DefaultQuality, []string{QualityBest, Quality1080p, Quality720p, Quality480p}).
+							Label("默认视频清晰度").Style(s.Width(s.Fill))
+					})
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.Text("GIF 默认导出格式").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						ui.Select(a.DefaultGIFMode, []string{GIFModeGIF, GIFModeMP4}).
+							Label("GIF 默认导出格式").Style(s.Width(s.Fill))
+					})
+
+					ui.Show(func() bool { return a.DefaultGIFMode.Get() == GIFModeGIF }, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							ui.Text("GIF 动图转码规格").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+							ui.Select(a.GIFPresetLabel, []string{
+								gifconv.PresetBalanced.DisplayLabel(),
+								gifconv.PresetHigh.DisplayLabel(),
+								gifconv.PresetCompact.DisplayLabel(),
+							}).Label("GIF 转码规格").Style(s.Width(s.Fill))
+						})
+					})
+
+					mobile.ListRow(mobile.RowOptions{
+						Title:    "包含引用推文中的媒体",
+						Subtitle: "解析转推/引用推文时一并提取其中的视频与图片",
+						Trailing: func() {
+							mobile.Switch(a.IncludeQuote, "包含引用推文")
+						},
 					})
 				})
 			})

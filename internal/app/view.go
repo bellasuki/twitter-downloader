@@ -78,8 +78,8 @@ func (a *App) View() {
 		return a.IsMobile() || c.Size().Get().Width < 780
 	})
 
-	// Place Toasts/Snackbars per Material Design 3 guidelines: above the mobile Bottom Navigation Bar
-	// (or above the IME keyboard when open) so notifications never cover navigation destinations.
+	// Place Toasts/Snackbars per Material Design 3 guidelines: cleanly above the mobile Bottom Navigation Bar
+	// and bottom thumb-zone input docks (or above the docked composer when the IME keyboard is open).
 	safe := c.SafeArea()
 	ui.ToastViewport(func(v ui.Element) {
 		v.Style(
@@ -89,13 +89,27 @@ func (a *App) View() {
 			s.Align(s.Center),
 			s.Dynamic(func() s.Attr {
 				if !isMobileUI.Get() {
-					return s.Bottom(20)
+					return s.Bottom(34)
 				}
 				b := safe.Get().Bottom
+				tab := a.ActiveTab.Get()
+				hasDock := tab == TabLinks || tab == TabAccount
 				if b > mobileKeyboardInsetThreshold {
+					if hasDock {
+						return s.Bottom(b + 80)
+					}
 					return s.Bottom(b + 14)
 				}
-				return s.Bottom(b + 80)
+				offset := float32(76)
+				if tab == TabLinks {
+					offset = 142
+				} else if tab == TabAccount {
+					offset = 142
+					if a.AccountCursor.Get() != "" {
+						offset = 182
+					}
+				}
+				return s.Bottom(b + offset)
 			}),
 			ui.Animate(trM3Bar),
 		)
@@ -143,7 +157,7 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorOnBrand))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.3.0").Style(stylePill, s.Background(colorSubtle), s.TextColor(colorMutedFg))
+			ui.Text("v2.3.1").Style(stylePill, s.Background(colorSubtle), s.TextColor(colorMutedFg))
 		})
 
 		// Primary view navigation pills inside a Yurui Ink segmented container.
@@ -165,15 +179,16 @@ func (a *App) customTitleBar() {
 		ui.Box().DragWindow().OnWindowDoubleClick(a.ToggleMaximizeWindow).
 			Style(s.Grow(1), s.Height(s.Fill))
 
-		// Utility controls (one-click X Login, proxy, GIF engine, save dir, theme, settings).
+		// Minimal utility controls: X Login status pill + Settings (Proxy, GIF engine, Save dir & Theme live in Settings).
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
 			ui.ButtonBase().
 				Label("X 账号登录").
 				Style(
 					styleIconBtn,
+					s.Radius(999),
 					s.Dynamic(func() s.Attr {
 						if a.AuthLoggedIn.Get() {
-							return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkFg), s.TextColor(colorOkFg))
+							return s.Of(s.Background(colorOkBg), s.BorderColor(colorOkBorder), s.TextColor(colorOkFg))
 						}
 						return s.Of(s.Background(colorBrandSoft), s.BorderColor(colorAccentBorder), s.TextColor(colorBrandFg))
 					}),
@@ -194,49 +209,11 @@ func (a *App) customTitleBar() {
 					ui.Text(a.AuthDisplayLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold))
 				})
 
-			ui.ButtonBase().Style(styleIconBtn).OnClick(a.OpenSettings).
-				Tooltip("点击配置 Windows 系统代理或自定义 HTTP/SOCKS5 代理").
-				Children(func() {
-					ui.Icon(iconGlobe).Style(s.Width(13), s.Height(13))
-					ui.Text(a.ProxyStatusText).Style(s.FontSize(11), s.FontWeight(s.Medium))
-				})
-
-			ui.Box().Style(
-				stylePill,
-				s.Dynamic(func() s.Attr {
-					if a.GIFReady.Get() {
-						return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
-					}
-					return s.Of(s.Background(colorWarnBg), s.TextColor(colorWarnFg))
-				}),
-			).Tooltip(func() string {
-				if a.GIFReady.Get() {
-					return "GIF 转码就绪（" + a.GIFEngineStatus.Get() + "），无需安装外部 ffmpeg"
-				}
-				return "GIF 转码引擎不可用，可在设置中切换或保存原画 MP4"
-			}).Children(func() {
-				ui.Text(func() string { return "GIF: " + a.GIFEngineStatus.Get() })
-			})
-
-			ui.ButtonBase().Style(styleIconBtn).OnClick(a.OpenOutputDir).
-				Tooltip(func() string { return "打开保存目录：" + a.OutputDir.Get() }).
-				Children(func() {
-					ui.Icon(iconFolder).Style(s.Width(13), s.Height(13))
-					ui.Text(func() string { return shortenPath(a.OutputDir.Get(), 11) }).Style(s.FontSize(11))
-				})
-
-			ui.ButtonBase().Style(styleIconBtn).Label("切换主题").OnClick(a.CycleTheme).
-				Tooltip("切换深色 / 浅色 / 跟随系统主题").
-				Children(func() {
-					ui.Show(func() bool { return a.DarkMode.Get() == 1 }, func() {
-						ui.Icon(iconSun).Style(s.Width(14), s.Height(14))
-					}, func() {
-						ui.Icon(iconMoon).Style(s.Width(14), s.Height(14))
-					})
-				})
-
 			ui.ButtonBase().Style(styleIconBtn).Label("设置").OnClick(a.OpenSettings).
-				Tooltip("应用设置（网络代理 / GIF 引擎 / 剪贴板嗅探）").
+				Tooltip(func() string {
+					return fmt.Sprintf("应用设置（主题 / 代理：%s / GIF：%s / 目录：%s）",
+						a.ProxyStatusText.Get(), a.GIFEngineStatus.Get(), shortenPath(a.OutputDir.Get(), 24))
+				}).
 				Children(func() {
 					ui.Icon(iconSettings).Style(s.Width(14), s.Height(14))
 					ui.Text("设置").Style(s.FontSize(11), s.FontWeight(s.Medium))
@@ -424,133 +401,168 @@ func (a *App) settingsDialog() {
 				Children(func() { ui.Text("完成") })
 		})
 
-		// Section 1: Network Proxy.
-		ui.Column().Style(styleDialogSection).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text("网络代理").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				ui.Text(func() string {
-					return "当前：" + a.ProxyStatusText.Get()
-				}).Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
-			})
-			ui.Text("默认自动读取 Windows 系统代理（Clash / v2rayN / PAC）；也可手动指定 HTTP 或 SOCKS5 代理。").
-				Style(styleMetaText)
-
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-				ui.Select(a.ProxyModeLabel, []string{
-					netutil.ProxySystem.DisplayLabel(),
-					netutil.ProxyCustom.DisplayLabel(),
-					netutil.ProxyDirect.DisplayLabel(),
-				}).Label("代理模式")
-				ui.ButtonBase().Label("应用代理").Style(styleActionPrimary).OnClick(a.ApplyProxySettings).
-					Children(func() { ui.Text("应用代理") })
-			})
-
-			ui.Show(func() bool {
-				return netutil.ModeFromLabel(a.ProxyModeLabel.Get()) == netutil.ProxyCustom
-			}, func() {
-				ui.TextInput(a.ProxyCustomURL).
-					Placeholder("例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:10808").
-					OnSubmit(a.ApplyProxySettings).
-					Style(s.Width(s.Fill))
-			})
-
-			ui.Show(func() bool { return a.ProxyErrorText.Get() != "" }, func() {
-				ui.Text(a.ProxyErrorText).Style(s.FontSize(11), s.TextColor(colorErrFg))
-			})
-		})
-
-		// Section 2: Zero-FFmpeg Native GIF Transcoder Engine.
-		ui.Column().Style(styleDialogSection).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text("GIF 转码引擎（免 ffmpeg）").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				ui.Box().Style(
-					stylePill,
-					s.Dynamic(func() s.Attr {
-						if a.GIFReady.Get() {
-							return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
-						}
-						return s.Of(s.Background(colorWarnBg), s.TextColor(colorWarnFg))
-					}),
-				).Children(func() {
-					ui.Text(a.GIFEngineStatus)
-				})
-			})
-			ui.Text("Windows 默认使用系统原生 Media Foundation 解码 + 纯 Go 256 色自适应调色板编码，完全无需安装 ffmpeg。").
-				Style(styleMetaText)
-
-			ui.Select(a.GIFEngineLabel, []string{
-				GIFEngineAutoLabel,
-				GIFEngineNativeLabel,
-				GIFEngineFFmpegLabel,
-			}).Label("GIF 转码引擎")
-
-			ui.Show(func() bool {
-				return gifEngineFromLabel(a.GIFEngineLabel.Get()) == gifconv.EngineFFmpeg
-			}, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.TextInput(a.FFmpegInputPath).
-						Placeholder("留空自动检测，或输入可选 ffmpeg.exe 路径").
-						OnSubmit(a.RefreshFFmpeg).
-						Style(s.Grow(1))
-					if a.platform.PickFFmpegFile != nil {
-						ui.Button("浏览…").OnClick(a.PickFFmpegFile)
-					}
-					ui.Button("检测").OnClick(a.RefreshFFmpeg)
-				})
-			})
-		})
-
-		// Section 3: Clipboard, X Login & Downloads.
-		ui.Column().Style(styleDialogSection).Children(func() {
-			ui.Text("下载与账号登录").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text("X 登录模式").Style(styleCompactLabel)
-					ui.Box().Style(
-						stylePill,
-						s.Dynamic(func() s.Attr {
-							if a.AuthLoggedIn.Get() {
-								return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
+		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(600)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 6, 0, 0), s.Gap(10)).Children(func() {
+				// Section 0: Appearance & Theme.
+				ui.Column().Style(styleDialogSection).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+						ui.Text("外观与主题").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						ui.Row().Style(styleNavGroup).Children(func() {
+							for _, opt := range []struct {
+								mode  int
+								label string
+							}{
+								{0, "跟随系统"},
+								{1, "浅色模式"},
+								{2, "深色模式"},
+							} {
+								m := opt.mode
+								lbl := opt.label
+								ui.ButtonBase().
+									Label(lbl).
+									Style(
+										styleNavPill,
+										s.When(func() bool { return a.DarkMode.Get() == m }, styleNavPillActive),
+									).
+									OnClick(func() { a.SetThemeMode(m) }).
+									Children(func() { ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium)) })
 							}
-							return s.Of(s.Background(colorMutedBg), s.TextColor(colorMutedFg))
-						}),
-					).Children(func() {
-						ui.Text(func() string {
-							if a.AuthLoggedIn.Get() {
-								if sn := a.AuthScreenName.Get(); sn != "" {
-									return "已登录 @" + sn
-								}
-								return "已登录"
-							}
-							return "未登录"
 						})
 					})
 				})
-				ui.ButtonBase().Label("管理 X 登录").Style(styleActionGhost).OnClick(func() {
-					a.SettingsOpen.Set(false)
-					a.HandleAuthButtonClick()
-				}).Children(func() {
-					ui.Text(func() string {
-						if a.AuthLoggedIn.Get() {
-							return "管理登录态"
-						}
-						return "一键登录 X"
+
+				// Section 1: Network Proxy.
+				ui.Column().Style(styleDialogSection).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Text("网络代理").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						ui.Text(func() string {
+							return "当前：" + a.ProxyStatusText.Get()
+						}).Style(stylePill, s.Background(colorBrandSoft), s.TextColor(colorBrandFg))
+					})
+					ui.Text("默认自动读取 Windows 系统代理（Clash / v2rayN / PAC）；也可手动指定 HTTP 或 SOCKS5 代理。").
+						Style(styleMetaText)
+
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+						ui.Select(a.ProxyModeLabel, []string{
+							netutil.ProxySystem.DisplayLabel(),
+							netutil.ProxyCustom.DisplayLabel(),
+							netutil.ProxyDirect.DisplayLabel(),
+						}).Label("代理模式")
+						ui.ButtonBase().Label("应用代理").Style(styleActionPrimary).OnClick(a.ApplyProxySettings).
+							Children(func() { ui.Text("应用代理") })
+					})
+
+					ui.Show(func() bool {
+						return netutil.ModeFromLabel(a.ProxyModeLabel.Get()) == netutil.ProxyCustom
+					}, func() {
+						ui.TextInput(a.ProxyCustomURL).
+							Placeholder("例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:10808").
+							OnSubmit(a.ApplyProxySettings).
+							Style(s.Width(s.Fill))
+					})
+
+					ui.Show(func() bool { return a.ProxyErrorText.Get() != "" }, func() {
+						ui.Text(a.ProxyErrorText).Style(s.FontSize(11), s.TextColor(colorErrFg))
 					})
 				})
-			})
-			ui.Switch(a.ClipboardWatch, "自动嗅探剪贴板中的推特链接（复制链接时自动填入）")
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.Text("并发下载线程").Style(styleCompactLabel)
-				ui.Select(a.Concurrency, []string{Conc1, Conc2, Conc3, Conc5}).Label("并发下载线程")
-			})
-			if a.supportsFolder {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Text(func() string {
-						return "保存目录：" + shortenPath(a.OutputDir.Get(), 34)
-					}).Style(styleCompactLabel)
-					ui.Button("更改目录").OnClick(a.ChooseOutputDir)
+
+				// Section 2: Zero-FFmpeg Native GIF Transcoder Engine.
+				ui.Column().Style(styleDialogSection).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Text("GIF 转码引擎（免 ffmpeg）").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						ui.Box().Style(
+							stylePill,
+							s.Dynamic(func() s.Attr {
+								if a.GIFReady.Get() {
+									return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
+								}
+								return s.Of(s.Background(colorWarnBg), s.TextColor(colorWarnFg))
+							}),
+						).Children(func() {
+							ui.Text(a.GIFEngineStatus)
+						})
+					})
+					ui.Text("Windows 默认使用系统原生 Media Foundation 解码 + 纯 Go 256 色自适应调色板编码，完全无需安装 ffmpeg。").
+						Style(styleMetaText)
+
+					ui.Select(a.GIFEngineLabel, []string{
+						GIFEngineAutoLabel,
+						GIFEngineNativeLabel,
+						GIFEngineFFmpegLabel,
+					}).Label("GIF 转码引擎")
+
+					ui.Show(func() bool {
+						return gifEngineFromLabel(a.GIFEngineLabel.Get()) == gifconv.EngineFFmpeg
+					}, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.TextInput(a.FFmpegInputPath).
+								Placeholder("留空自动检测，或输入可选 ffmpeg.exe 路径").
+								OnSubmit(a.RefreshFFmpeg).
+								Style(s.Grow(1))
+							if a.platform.PickFFmpegFile != nil {
+								ui.Button("浏览…").OnClick(a.PickFFmpegFile)
+							}
+							ui.Button("检测").OnClick(a.RefreshFFmpeg)
+						})
+					})
 				})
-			}
+
+				// Section 3: Clipboard, X Login & Downloads.
+				ui.Column().Style(styleDialogSection).Children(func() {
+					ui.Text("下载与账号登录").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Text("X 登录模式").Style(styleCompactLabel)
+							ui.Box().Style(
+								stylePill,
+								s.Dynamic(func() s.Attr {
+									if a.AuthLoggedIn.Get() {
+										return s.Of(s.Background(colorOkBg), s.TextColor(colorOkFg))
+									}
+									return s.Of(s.Background(colorMutedBg), s.TextColor(colorMutedFg))
+								}),
+							).Children(func() {
+								ui.Text(func() string {
+									if a.AuthLoggedIn.Get() {
+										if sn := a.AuthScreenName.Get(); sn != "" {
+											return "已登录 @" + sn
+										}
+										return "已登录"
+									}
+									return "未登录"
+								})
+							})
+						})
+						ui.ButtonBase().Label("管理 X 登录").Style(styleActionGhost).OnClick(func() {
+							a.SettingsOpen.Set(false)
+							a.HandleAuthButtonClick()
+						}).Children(func() {
+							ui.Text(func() string {
+								if a.AuthLoggedIn.Get() {
+									return "管理登录态"
+								}
+								return "一键登录 X"
+							})
+						})
+					})
+					ui.Switch(a.ClipboardWatch, "自动嗅探剪贴板中的推特链接（复制链接时自动填入）")
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.Text("并发下载线程").Style(styleCompactLabel)
+						ui.Select(a.Concurrency, []string{Conc1, Conc2, Conc3, Conc5}).Label("并发下载线程")
+					})
+					if a.supportsFolder {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+							ui.Text(func() string {
+								return "保存目录：" + shortenPath(a.OutputDir.Get(), 30)
+							}).Style(styleCompactLabel)
+							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+								ui.Button("打开目录").OnClick(a.OpenOutputDir)
+								ui.Button("更改目录").OnClick(a.ChooseOutputDir)
+							})
+						})
+					}
+				})
+			})
 		})
 	})
 }

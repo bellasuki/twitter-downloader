@@ -85,7 +85,7 @@ twitter-downloader/
 ├── xsession_common.go            # Shared X GraphQL/card/VMAP preload hook & extraction helpers
 ├── xsession_desktop.go           # Desktop Edge WebView2 X login session & worker
 ├── xsession_mobile.go            # Android WebView X login session, CookieManager, ProxyController & worker
-├── mygo.json                     # MyGo application manifest (v2.3.0, Android Adaptive Icon & Splash)
+├── mygo.json                     # MyGo application manifest (v2.3.1, Android Adaptive Icon & Splash)
 ├── resources/
 │   ├── icon.png                  # 1024×1024 app icon
 │   └── android-icon-fg.png       # 1024×1024 Android Adaptive Icon foreground layer

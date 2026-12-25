@@ -85,7 +85,7 @@ twitter-downloader/
 ├── xsession_common.go            # 双端共享的 X GraphQL / 卡片 / VMAP 拦截脚本与提取逻辑
 ├── xsession_desktop.go           # 桌面端 Edge WebView2 X 登录会话与抓取器
 ├── xsession_mobile.go            # 安卓端 WebView X 登录会话、CookieManager、ProxyController 与抓取器
-├── mygo.json                     # MyGo 应用清单（v2.3.0，含 Android 自适应图标与启动屏配置）
+├── mygo.json                     # MyGo 应用清单（v2.3.1，含 Android 自适应图标与启动屏配置）
 ├── resources/
 │   ├── icon.png                  # 1024×1024 应用主图标
 │   └── android-icon-fg.png       # 1024×1024 Android Adaptive Icon 前景层

@@ -1981,6 +1981,28 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 		t.Fatalf("unexpected mobile-topbar bounds %+v (want Y==36, H<=58; double top inset regression)", topRect)
 	}
 
+	// Regression check (v2.3.1): Links composer dock must sit in the bottom thumb zone (Y > 700 on 412x915).
+	linksDockRect, ok := tt.Find("mobile-links-dock")
+	if !ok {
+		t.Fatal("mobile-links-dock not found")
+	}
+	if linksDockRect.Y < 700 {
+		t.Fatalf("expected mobile-links-dock in bottom thumb zone (Y >= 700), got %+v", linksDockRect)
+	}
+
+	// Verify link download options bottom sheet opens & closes cleanly from the bottom dock.
+	if err := tt.Click("下载选项"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+	if !tt.HasText("解析与下载偏好") || !tt.HasText("默认视频清晰度") {
+		t.Fatalf("link options sheet missing expected controls: %q", tt.Texts())
+	}
+	if err := tt.Click("完成下载偏好"); err != nil {
+		t.Fatal(err)
+	}
+	settleSheet(tt)
+
 	// Regression check (Photo 2): When Android soft keyboard opens (bottom=320dp), BottomBar hides and
 	// mobile-body must fill 100% of space between topbar and keyboard (no double IME padding).
 	tt.SetInsets(36, 0, 320, 0)
@@ -2004,7 +2026,7 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleSheet(tt)
-	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.3.0 · Material Design 3") {
+	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.3.1 · Material Design 3") {
 		t.Fatalf("mobile settings sheet missing Android standards sections: %q", tt.Texts())
 	}
 	if err := tt.Click("浅色模式"); err != nil {
@@ -2077,6 +2099,16 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 	if !tt.HasText("NASA") || !tt.HasText("显示 2 / 共 2 项") {
 		t.Fatalf("account share ingestion did not render M3 account grid: %q", tt.Texts())
 	}
+
+	// Regression check (v2.3.1): Account search dock must sit in the bottom thumb zone (Y >= 680 on 412x915).
+	accDockRect, ok := tt.Find("mobile-account-dock")
+	if !ok {
+		t.Fatal("mobile-account-dock not found")
+	}
+	if accDockRect.Y < 680 {
+		t.Fatalf("expected mobile-account-dock in bottom thumb zone (Y >= 680), got %+v", accDockRect)
+	}
+
 	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
 		saveScreenshot(t, tt, filepath.Join(dumpDir, "android-m3-account-dark.png"))
 	}
@@ -2162,7 +2194,7 @@ func TestYuruiInkThemeAndMultiPhotoGallery(t *testing.T) {
 		t.Fatal("expected Fluent Sparkle24Filled and swipe action icons to be parsed")
 	}
 
-	// Render desktop Light & Dark views with parsed tweet to verify Yurui Ink contrast & optional screenshot dump.
+	// Render desktop Light & Dark views with parsed tweet to verify Yurui Ink contrast & decluttered top bar.
 	sampleTweet := &twitter.Tweet{
 		ID:     "2132110005495316753",
 		Text:   "Multi-photo Yurui Ink test post",
@@ -2198,6 +2230,33 @@ func TestYuruiInkThemeAndMultiPhotoGallery(t *testing.T) {
 	dtt := ui.NewTester(deskApp.View, 1180, 760)
 	defer dtt.Close()
 
+	// Decluttered desktop titlebar check: proxy/GIF/theme controls belong inside Settings, not cluttering the top bar.
+	if dtt.HasText("系统代理") || dtt.HasText("GIF:") {
+		t.Fatalf("expected decluttered desktop titlebar without proxy/GIF pills, got texts: %q", dtt.Texts())
+	}
+	if err := dtt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	dtt.Frame()
+	if !dtt.HasText("外观与主题") || !dtt.HasText("深色模式") || !dtt.HasText("打开目录") {
+		t.Fatalf("expected theme selector and open-dir button inside desktop Settings dialog, got texts: %q", dtt.Texts())
+	}
+	if err := dtt.Click("深色模式"); err != nil {
+		t.Fatal(err)
+	}
+	dtt.Frame()
+	if deskApp.DarkMode.Peek() != 2 {
+		t.Fatalf("expected DarkMode=2 after clicking 深色模式 in Settings, got %d", deskApp.DarkMode.Peek())
+	}
+	if err := dtt.Click("浅色模式"); err != nil {
+		t.Fatal(err)
+	}
+	dtt.Frame()
+	if err := dtt.Click("完成"); err != nil {
+		t.Fatal(err)
+	}
+	dtt.Frame()
+
 	if err := dtt.Click("解析链接"); err != nil {
 		t.Fatal(err)
 	}
@@ -2212,7 +2271,7 @@ func TestYuruiInkThemeAndMultiPhotoGallery(t *testing.T) {
 		saveScreenshot(t, dtt, filepath.Join(dumpDir, "desktop-yurui-ink-dark.png"))
 	}
 
-	// Verify mobile multi-photo swipe gallery (mobile.PageView + PageDots) switches PreviewRow cleanly.
+	// Verify mobile light-mode empty states (bottom thumb-zone docks) and multi-photo swipe gallery.
 	mobApp := New(Options{
 		OutputDir: t.TempDir(),
 		Resolver:  &mockResolver{tweets: map[string]*twitter.Tweet{"2132110005495316753": sampleTweet}},
@@ -2221,11 +2280,24 @@ func TestYuruiInkThemeAndMultiPhotoGallery(t *testing.T) {
 		},
 		Platform: PlatformHooks{IsMobile: true},
 	})
-	mobApp.InputText.Set("https://x.com/servasyy_ai/status/2132110005495316753")
 	mobApp.DarkMode.Set(1)
 	mtt := ui.NewTester(mobApp.View, 412, 915)
 	defer mtt.Close()
+	mtt.SetInsets(36, 0, 24, 0)
+	mtt.Frame()
 
+	if dumpDir := os.Getenv("MYGO_DUMP_SCREENSHOTS_DIR"); dumpDir != "" {
+		saveScreenshot(t, mtt, filepath.Join(dumpDir, "android-m3-links-empty-light.png"))
+		if err := mtt.Click("账号抓取"); err == nil {
+			mtt.Frame()
+			saveScreenshot(t, mtt, filepath.Join(dumpDir, "android-m3-account-empty-light.png"))
+			_ = mtt.Click("链接解析")
+			mtt.Frame()
+		}
+	}
+
+	mobApp.InputText.Set("https://x.com/servasyy_ai/status/2132110005495316753")
+	mtt.Frame()
 	if err := mtt.Click("解析链接"); err != nil {
 		t.Fatal(err)
 	}

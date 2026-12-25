@@ -151,9 +151,10 @@ var (
 	colorQuoteBg = s.LightDark(s.Hex("#FBF3E0"), s.Hex("#332712"))
 	colorQuoteFg = s.LightDark(s.Hex("#9A5B00"), s.Hex("#E3A23B"))
 
-	colorOkBg = s.LightDark(s.Hex("#E6F4EA"), s.Hex("#16291D"))
-	colorOkFg = s.LightDark(s.Hex("#1F883D"), s.Hex("#3FB950"))
-	colorOnOk = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#0B1F11"))
+	colorOkBg     = s.LightDark(s.Hex("#E6F4EA"), s.Hex("#16291D"))
+	colorOkFg     = s.LightDark(s.Hex("#1F883D"), s.Hex("#3FB950"))
+	colorOkBorder = s.LightDark(s.RGBA(31, 136, 61, 0.24), s.RGBA(63, 185, 80, 0.28))
+	colorOnOk     = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#0B1F11"))
 
 	colorWarnBg = s.LightDark(s.Hex("#FBF3E0"), s.Hex("#332712"))
 	colorWarnFg = s.LightDark(s.Hex("#B86E00"), s.Hex("#E3A23B"))

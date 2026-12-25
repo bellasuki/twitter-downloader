@@ -259,6 +259,7 @@ type App struct {
 	AccountKeyword    *ui.Signal[string]
 	AccountSelRev     *ui.Signal[int]
 	AccountFilterOpen *ui.Signal[bool] // Mobile Material 3 filter bottom sheet
+	LinkOptionsOpen   *ui.Signal[bool] // Mobile Material 3 link download preferences bottom sheet
 
 	// In-app preview modal/sheet state (managed in preview_state.go).
 	PreviewOpen        *ui.Signal[bool]
@@ -478,6 +479,7 @@ func New(opts Options) *App {
 		AccountKeyword:    ui.NewSignal(""),
 		AccountSelRev:     ui.NewSignal(0),
 		AccountFilterOpen: ui.NewSignal(false),
+		LinkOptionsOpen:   ui.NewSignal(false),
 
 		PreviewOpen:        ui.NewSignal(false),
 		PreviewRow:         ui.NewSignal[*MediaRow](nil),
