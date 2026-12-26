@@ -30,7 +30,7 @@ func TestMainAppViewAndMenu(t *testing.T) {
 	tt := ui.NewTester(application.View, 1180, 780)
 	defer tt.Close()
 
-	for _, want := range []string{"XFlow", "v2.3.1", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
+	for _, want := range []string{"XFlow", "v2.3.2", "链接解析", "账号抓取", "下载队列", "登录 X", "解析链接"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected %q in view, got texts: %q", want, tt.Texts())
 		}
@@ -160,5 +160,46 @@ func TestAttachConfigAndReferencedMedia(t *testing.T) {
 	}
 	if len(twPlain.Media) != 0 || twPlain.QuotedTweet != sub {
 		t.Fatalf("expected QuotedTweet attachment for plain status ref, got media=%d quote=%v", len(twPlain.Media), twPlain.QuotedTweet)
+	}
+
+	twBC := &twitter.Tweet{ID: "9003", Author: twitter.Author{ScreenName: "host"}}
+	bcSub := &twitter.Tweet{
+		ID:     "broadcast_2PORONnBBLPAPO",
+		Author: twitter.Author{ScreenName: "host"},
+		Media: []twitter.MediaItem{{
+			ID:       "28_123",
+			Type:     twitter.MediaVideo,
+			Variants: []twitter.Variant{{URL: "https://prod-fastly-p.video.pscp.tv/master.m3u8", Container: "m3u8"}},
+		}},
+	}
+	if !attachReferencedMedia(twBC, bcSub, twitter.TweetRef{RawInput: "https://x.com/i/broadcasts/2PORONnBBLPAPO", BroadcastID: "2PORONnBBLPAPO"}) {
+		t.Fatal("expected broadcast ref to attach directly onto tweet media")
+	}
+	if len(twBC.Media) != 1 || twBC.QuotedTweet != nil {
+		t.Fatalf("expected direct broadcast media attachment without quote wrapper, got media=%d quote=%v", len(twBC.Media), twBC.QuotedTweet)
+	}
+}
+
+func TestBroadcastSessionHelpersAndPreloadJS(t *testing.T) {
+	for _, line := range strings.Split(xPreloadJS, "\n") {
+		if strings.Contains(line, "const ignoredOpsRe") {
+			if strings.Contains(line, "|Broadcast|") || strings.Contains(line, "|LiveEvent|") {
+				t.Fatalf("xPreloadJS ignoredOpsRe must not filter out Broadcast or LiveEvent: %s", line)
+			}
+		}
+	}
+	for _, want := range []string{"BroadcastQuery", "/live_video_stream/status/", "fetchLiveStream"} {
+		if !strings.Contains(xPreloadJS, want) {
+			t.Fatalf("xPreloadJS missing expected broadcast capture hook %q", want)
+		}
+	}
+
+	pb, st, _ := parseLiveStreamEvent(capturedEvent{
+		Kind:   "live_stream",
+		Status: 200,
+		Body:   `{"source":{"noRedirectPlaybackUrl":"https://prod-fastly-p.video.pscp.tv/a/master.m3u8?type=replay","status":"LIVE_PUBLIC"}}`,
+	}, "2PORONnBBLPAPO")
+	if st != "LIVE_PUBLIC" || !strings.Contains(pb, "master.m3u8") {
+		t.Fatalf("parseLiveStreamEvent unexpected output: pb=%q st=%q", pb, st)
 	}
 }

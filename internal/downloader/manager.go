@@ -25,6 +25,7 @@ type Status string
 const (
 	StatusQueued      Status = "queued"
 	StatusDownloading Status = "downloading"
+	StatusMuxing      Status = "muxing"
 	StatusConverting  Status = "converting"
 	StatusDone        Status = "done"
 	StatusCanceled    Status = "canceled"
@@ -38,6 +39,8 @@ func (s Status) DisplayLabel() string {
 		return "等待中"
 	case StatusDownloading:
 		return "下载中"
+	case StatusMuxing:
+		return "封装 MP4"
 	case StatusConverting:
 		return "转换 GIF"
 	case StatusDone:
@@ -53,7 +56,7 @@ func (s Status) DisplayLabel() string {
 
 // IsActive reports whether the job is queued or currently running.
 func (s Status) IsActive() bool {
-	return s == StatusQueued || s == StatusDownloading || s == StatusConverting
+	return s == StatusQueued || s == StatusDownloading || s == StatusMuxing || s == StatusConverting
 }
 
 // Request describes a single media download to enqueue.
@@ -63,6 +66,7 @@ type Request struct {
 	MediaIndex   int
 	MediaType    twitter.MediaType
 	MediaURL     string
+	AudioURL     string
 	Container    string
 	QualityTag   string
 	OutputDir    string
@@ -90,7 +94,7 @@ func (s Snapshot) ProgressFraction() float64 {
 	switch s.Status {
 	case StatusDone:
 		return 1.0
-	case StatusConverting:
+	case StatusMuxing, StatusConverting:
 		return -1.0
 	case StatusDownloading:
 		if s.TotalBytes > 0 {
@@ -464,7 +468,16 @@ func (m *Manager) runJob(ctx context.Context, entry *jobEntry, seq uint64) {
 		defer os.Remove(downloadTarget)
 	}
 
-	written, err := m.downloadFile(ctx, entry, seq, req.MediaURL, downloadTarget)
+	var written int64
+	if isHLSRequest(req) {
+		var actualPath string
+		written, actualPath, err = m.downloadHLS(ctx, entry, seq, req, downloadTarget)
+		if err == nil && !needGIFConvert && actualPath != "" {
+			finalPath = actualPath
+		}
+	} else {
+		written, err = m.downloadFile(ctx, entry, seq, req.MediaURL, downloadTarget)
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			m.finishCanceled(entry, seq)
@@ -476,7 +489,7 @@ func (m *Manager) runJob(ctx context.Context, entry *jobEntry, seq uint64) {
 
 	// Repair non-standard MP4 box headers (e.g. Twitter-vork ctts flags=0x000001 / iso5 brand)
 	// in place without altering file size so both Android GIF decoding and native MP4 gallery playback work.
-	if needGIFConvert || strings.EqualFold(filepath.Ext(downloadTarget), ".mp4") {
+	if needGIFConvert || strings.EqualFold(filepath.Ext(finalPath), ".mp4") {
 		_, _ = gifconv.SanitizeMP4ForAndroid(downloadTarget)
 	}
 
@@ -688,6 +701,8 @@ func BuildFilename(req Request) string {
 	switch {
 	case req.MediaType == twitter.MediaGIF && req.ConvertToGIF:
 		ext = "gif"
+	case ext == "m3u8" || isHLSRequest(req):
+		ext = "mp4"
 	case ext == "" && req.MediaType == twitter.MediaPhoto:
 		ext = "jpg"
 	case ext == "":

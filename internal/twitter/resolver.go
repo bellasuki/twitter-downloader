@@ -83,17 +83,20 @@ func (r *Resolver) Resolve(ctx context.Context, rawInput string) (*Tweet, error)
 	return r.ResolveRef(ctx, ref)
 }
 
-// ResolveRef resolves an already-parsed TweetRef, expanding t.co shortlinks if needed.
+// ResolveRef resolves an already-parsed TweetRef (tweet or broadcast), expanding t.co shortlinks if needed.
 func (r *Resolver) ResolveRef(ctx context.Context, ref TweetRef) (*Tweet, error) {
-	if ref.TweetID == "" && ref.ShortURL != "" {
+	if !ref.HasTarget() && ref.ShortURL != "" {
 		expanded, err := r.expandShortURL(ctx, ref.ShortURL)
 		if err != nil {
 			return nil, fmt.Errorf("展开短链接失败 (%s): %w", ref.ShortURL, err)
 		}
 		ref = expanded
 	}
+	if ref.BroadcastID != "" {
+		return ResolveBroadcastPublic(ctx, r.httpClient, ref.BroadcastID)
+	}
 	if ref.TweetID == "" {
-		return nil, fmt.Errorf("缺少有效的推文 ID")
+		return nil, fmt.Errorf("缺少有效的推文或直播 ID")
 	}
 
 	type provider struct {
@@ -143,7 +146,7 @@ func (r *Resolver) ExpandShortURL(ctx context.Context, shortURL string) (TweetRe
 	return r.expandShortURL(ctx, shortURL)
 }
 
-// expandShortURL follows redirects from a t.co shortlink until a supported Twitter/X status URL is reached.
+// expandShortURL follows redirects from a t.co shortlink until a supported Twitter/X status or broadcast URL is reached.
 func (r *Resolver) expandShortURL(ctx context.Context, shortURL string) (TweetRef, error) {
 	client := *r.httpClient
 	var resolvedURL string
@@ -152,7 +155,7 @@ func (r *Resolver) expandShortURL(ctx context.Context, shortURL string) (TweetRe
 			return fmt.Errorf("重定向次数过多")
 		}
 		resolvedURL = req.URL.String()
-		if ref, err := ParseURL(resolvedURL); err == nil && ref.TweetID != "" {
+		if ref, err := ParseURL(resolvedURL); err == nil && ref.HasTarget() {
 			return http.ErrUseLastResponse
 		}
 		return nil
@@ -171,21 +174,21 @@ func (r *Resolver) expandShortURL(ctx context.Context, shortURL string) (TweetRe
 	defer resp.Body.Close()
 
 	if loc := resp.Header.Get("Location"); loc != "" {
-		if ref, err := ParseURL(loc); err == nil && ref.TweetID != "" {
+		if ref, err := ParseURL(loc); err == nil && ref.HasTarget() {
 			return ref, nil
 		}
 	}
 	if resolvedURL != "" {
-		if ref, err := ParseURL(resolvedURL); err == nil && ref.TweetID != "" {
+		if ref, err := ParseURL(resolvedURL); err == nil && ref.HasTarget() {
 			return ref, nil
 		}
 	}
 	if resp.Request != nil && resp.Request.URL != nil {
-		if ref, err := ParseURL(resp.Request.URL.String()); err == nil && ref.TweetID != "" {
+		if ref, err := ParseURL(resp.Request.URL.String()); err == nil && ref.HasTarget() {
 			return ref, nil
 		}
 	}
-	return TweetRef{}, fmt.Errorf("短链接未指向有效的 X/Twitter 推文")
+	return TweetRef{}, fmt.Errorf("短链接未指向有效的 X/Twitter 推文或直播")
 }
 
 func mapAPIStatusError(source string, status int, message string) error {

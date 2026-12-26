@@ -596,7 +596,7 @@ func (s *mobileXAuthService) collectAccountPage(ctx context.Context, lowerHandle
 }
 
 func (s *mobileXAuthService) ResolveTweet(ctx context.Context, ref twitter.TweetRef) (*twitter.Tweet, error) {
-	if !s.Available() || ref.TweetID == "" {
+	if !s.Available() || !ref.HasTarget() {
 		return nil, fmt.Errorf("内置登录会话不可用")
 	}
 
@@ -612,7 +612,123 @@ func (s *mobileXAuthService) ResolveTweet(ctx context.Context, ref twitter.Tweet
 		return nil, app.ErrAuthExpired
 	}
 
+	if ref.BroadcastID != "" {
+		return s.resolveBroadcastLocked(ctx, ref.BroadcastID)
+	}
 	return s.resolveTweetLocked(ctx, ref, 0)
+}
+
+func (s *mobileXAuthService) resolveBroadcastLocked(ctx context.Context, broadcastID string) (*twitter.Tweet, error) {
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = androidbridge.WorkerDestroy(cleanupCtx, androidTweetSlot)
+	}()
+
+	targetURL := "https://x.com/i/broadcasts/" + url.PathEscape(broadcastID)
+	if err := androidbridge.WorkerLoad(ctx, androidTweetSlot, targetURL, xPreloadJS); err != nil {
+		return nil, err
+	}
+
+	seq := 0
+	startedAt := time.Now()
+	deadline := startedAt.Add(24 * time.Second)
+	var (
+		bInfo          *twitter.BroadcastInfo
+		bInfoAt        time.Time
+		playbackURL    string
+		playbackAt     time.Time
+		lastStreamStat string
+		fetchedStream  bool
+		lastGateCheck  = startedAt
+		gateClicks     int
+	)
+
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		dp, err := drainAndroidWorkerEvents(ctx, androidTweetSlot, &seq)
+		if err == nil && dp != nil {
+			if isXAuthExpiredURL(dp.URL) {
+				return nil, app.ErrAuthExpired
+			}
+			for _, ev := range dp.Events {
+				switch ev.Kind {
+				case "broadcast":
+					if ev.Status == 401 {
+						return nil, app.ErrAuthExpired
+					}
+					if ev.Status == 429 || isGraphQLRateLimited(ev.Body) {
+						return nil, fmt.Errorf("触发 X 接口频控（HTTP 429），请稍后重试")
+					}
+					if info, berr := twitter.ParseBroadcastQueryJSON([]byte(ev.Body), broadcastID); berr == nil && info != nil {
+						bInfo = mergeBroadcastInfo(bInfo, info)
+						if bInfoAt.IsZero() {
+							bInfoAt = time.Now()
+						}
+					}
+				case "live_stream":
+					if ev.Status == 401 {
+						return nil, app.ErrAuthExpired
+					}
+					if ev.Status == 429 {
+						return nil, fmt.Errorf("触发 X 直播流接口频控（HTTP 429），请稍后重试")
+					}
+					pb, st, extra := parseLiveStreamEvent(ev, broadcastID)
+					if st != "" {
+						lastStreamStat = st
+					}
+					if extra != nil {
+						bInfo = mergeBroadcastInfo(bInfo, extra)
+					}
+					if pb != "" && playbackURL == "" {
+						playbackURL = pb
+						playbackAt = time.Now()
+					}
+				}
+			}
+		}
+
+		if bInfo != nil && bInfo.MediaKey != "" && playbackURL == "" && !fetchedStream && time.Since(bInfoAt) > 900*time.Millisecond {
+			fetchedStream = true
+			_, _ = androidbridge.WorkerEval(ctx, androidTweetSlot, fmt.Sprintf(`window.__xflow && window.__xflow.fetchLiveStream(%q)`, bInfo.MediaKey))
+		}
+
+		if playbackURL != "" && (bInfo != nil || time.Since(playbackAt) > 1200*time.Millisecond) {
+			client := s.proxyRouter.NewHTTPClient(12 * time.Second)
+			return buildResolvedBroadcastTweet(ctx, client, broadcastID, bInfo, playbackURL), nil
+		}
+
+		if gateClicks < 3 && time.Since(lastGateCheck) > 2000*time.Millisecond {
+			lastGateCheck = time.Now()
+			if res, _ := androidbridge.WorkerEval(ctx, androidTweetSlot, `window.__xflow ? String(!!window.__xflow.clickInterstitial()) : "false"`); res == "true" {
+				gateClicks++
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(240 * time.Millisecond):
+		}
+	}
+
+	if playbackURL != "" {
+		client := s.proxyRouter.NewHTTPClient(12 * time.Second)
+		return buildResolvedBroadcastTweet(ctx, client, broadcastID, bInfo, playbackURL), nil
+	}
+	if bInfo != nil && bInfo.State == "ENDED" && !bInfo.AvailableForReplay {
+		return nil, fmt.Errorf("该 X 直播（%s）已结束且主播未开放回放", broadcastID)
+	}
+	diag := diagnoseAndroidWorker(ctx, androidTweetSlot)
+	if label := strings.TrimSpace(diag.EmptyHeader); label != "" {
+		return nil, fmt.Errorf("登录态解析直播 %s 失败（%s）", broadcastID, truncateDiag(label, 60))
+	}
+	if lastStreamStat != "" {
+		return nil, fmt.Errorf("登录态未能获取直播 %s 的播放地址（状态：%s）", broadcastID, lastStreamStat)
+	}
+	return nil, fmt.Errorf("登录态解析直播 %s 超时，请确认链接有效或检查网络代理", broadcastID)
 }
 
 func (s *mobileXAuthService) resolveTweetLocked(ctx context.Context, ref twitter.TweetRef, depth int) (*twitter.Tweet, error) {
@@ -680,11 +796,25 @@ func (s *mobileXAuthService) resolveTweetLocked(ctx context.Context, ref twitter
 	deadline := startedAt.Add(22 * time.Second)
 
 	var (
-		matchedEmpty     *twitter.Tweet
-		matchedEmptyAt   time.Time
-		configItem       *twitter.MediaItem
-		configExactMatch bool
+		matchedEmpty      *twitter.Tweet
+		matchedEmptyAt    time.Time
+		configItem        *twitter.MediaItem
+		configExactMatch  bool
+		livePlaybackURL   string
+		requestedLiveKeys = make(map[string]bool)
 	)
+
+	tryFetchBroadcastMediaKeys := func(tw *twitter.Tweet) {
+		if tw == nil {
+			return
+		}
+		for _, br := range tw.PendingBroadcasts {
+			if br.MediaKey != "" && !requestedLiveKeys[br.MediaKey] {
+				requestedLiveKeys[br.MediaKey] = true
+				_, _ = androidbridge.WorkerEval(ctx, androidTweetSlot, fmt.Sprintf(`window.__xflow && window.__xflow.fetchLiveStream(%q)`, br.MediaKey))
+			}
+		}
+	}
 
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
@@ -696,6 +826,23 @@ func (s *mobileXAuthService) resolveTweetLocked(ctx context.Context, ref twitter
 				return nil, app.ErrAuthExpired
 			}
 			for _, ev := range dp.Events {
+				if ev.Kind == "live_stream" {
+					pb, _, _ := parseLiveStreamEvent(ev, "")
+					if pb != "" {
+						livePlaybackURL = pb
+						if matchedEmpty != nil {
+							var bRef twitter.BroadcastRef
+							if len(matchedEmpty.PendingBroadcasts) > 0 {
+								bRef = matchedEmpty.PendingBroadcasts[0]
+							}
+							if attachBroadcastStreamMedia(ctx, getVMAPClient(), matchedEmpty, bRef, livePlaybackURL) {
+								return matchedEmpty, nil
+							}
+						}
+					}
+					continue
+				}
+
 				if ev.Kind == "video_config" {
 					if ev.Status >= 400 || len(ev.Body) < 2 {
 						continue
@@ -742,12 +889,21 @@ func (s *mobileXAuthService) resolveTweetLocked(ctx context.Context, ref twitter
 					if len(target.AllMedia(true)) == 0 && configItem != nil {
 						attachConfigMedia(target, configItem)
 					}
+					if len(target.AllMedia(true)) == 0 && livePlaybackURL != "" {
+						var bRef twitter.BroadcastRef
+						if len(target.PendingBroadcasts) > 0 {
+							bRef = target.PendingBroadcasts[0]
+						}
+						attachBroadcastStreamMedia(ctx, getVMAPClient(), target, bRef, livePlaybackURL)
+					}
 					if len(target.AllMedia(true)) == 0 && len(target.ReferencedTweetRefs) > 0 {
 						for _, subRef := range target.ReferencedTweetRefs {
-							if sub := byID[subRef.TweetID]; sub != nil {
-								enrichTweet(sub)
-								if attachReferencedMedia(target, sub, subRef) {
-									break
+							if subRef.TweetID != "" {
+								if sub := byID[subRef.TweetID]; sub != nil {
+									enrichTweet(sub)
+									if attachReferencedMedia(target, sub, subRef) {
+										break
+									}
 								}
 							}
 						}
@@ -755,6 +911,7 @@ func (s *mobileXAuthService) resolveTweetLocked(ctx context.Context, ref twitter
 					if len(target.AllMedia(true)) > 0 {
 						return target, nil
 					}
+					tryFetchBroadcastMediaKeys(target)
 					if matchedEmpty == nil {
 						matchedEmptyAt = time.Now()
 					}
@@ -796,19 +953,48 @@ func (s *mobileXAuthService) resolveTweetLocked(ctx context.Context, ref twitter
 			attachConfigMedia(matchedEmpty, configItem)
 			return matchedEmpty, nil
 		}
-		if depth < 1 && len(matchedEmpty.ReferencedTweetRefs) > 0 {
-			_ = androidbridge.WorkerDestroy(ctx, androidTweetSlot)
-			limit := len(matchedEmpty.ReferencedTweetRefs)
-			if limit > 2 {
-				limit = 2
+		if livePlaybackURL != "" {
+			var bRef twitter.BroadcastRef
+			if len(matchedEmpty.PendingBroadcasts) > 0 {
+				bRef = matchedEmpty.PendingBroadcasts[0]
 			}
-			for _, subRef := range matchedEmpty.ReferencedTweetRefs[:limit] {
-				if ctx.Err() != nil {
-					break
+			if attachBroadcastStreamMedia(ctx, getVMAPClient(), matchedEmpty, bRef, livePlaybackURL) {
+				return matchedEmpty, nil
+			}
+		}
+		if depth < 1 {
+			var followRefs []twitter.TweetRef
+			for _, br := range matchedEmpty.PendingBroadcasts {
+				if br.BroadcastID != "" {
+					followRefs = append(followRefs, twitter.TweetRef{
+						RawInput:    "https://x.com/i/broadcasts/" + br.BroadcastID,
+						BroadcastID: br.BroadcastID,
+					})
 				}
-				sub, subErr := s.resolveTweetLocked(ctx, subRef, depth+1)
-				if subErr == nil && sub != nil && attachReferencedMedia(matchedEmpty, sub, subRef) {
-					return matchedEmpty, nil
+			}
+			followRefs = append(followRefs, matchedEmpty.ReferencedTweetRefs...)
+			if len(followRefs) > 0 {
+				_ = androidbridge.WorkerDestroy(ctx, androidTweetSlot)
+				limit := len(followRefs)
+				if limit > 2 {
+					limit = 2
+				}
+				for _, subRef := range followRefs[:limit] {
+					if ctx.Err() != nil {
+						break
+					}
+					var (
+						sub    *twitter.Tweet
+						subErr error
+					)
+					if subRef.BroadcastID != "" {
+						sub, subErr = s.resolveBroadcastLocked(ctx, subRef.BroadcastID)
+					} else {
+						sub, subErr = s.resolveTweetLocked(ctx, subRef, depth+1)
+					}
+					if subErr == nil && sub != nil && attachReferencedMedia(matchedEmpty, sub, subRef) {
+						return matchedEmpty, nil
+					}
 				}
 			}
 		}

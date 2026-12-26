@@ -660,6 +660,55 @@ func extractGraphQLCardMedia(tw *Tweet, obj, leg map[string]any, appendMedia fun
 		}
 	}
 
+	// 2c. X / Periscope broadcast cards (745291183405076480:broadcast, periscope_broadcast, live_event).
+	isBroadcastCard := strings.Contains(cardName, "broadcast") ||
+		strings.Contains(cardName, "periscope") ||
+		strings.Contains(cardName, "live_event") ||
+		cardBindingString(bindings, "broadcast_media_key") != "" ||
+		cardBindingString(bindings, "broadcast_id") != ""
+	if isBroadcastCard {
+		bID := firstNonEmpty(
+			cardBindingString(bindings, "broadcast_id"),
+			cardBindingString(bindings, "id"),
+		)
+		if bID == "" {
+			for _, uKey := range []string{"broadcast_url", "card_url", "url"} {
+				if ref, err := ParseURL(cardBindingString(bindings, uKey)); err == nil && ref.BroadcastID != "" {
+					bID = ref.BroadcastID
+					break
+				}
+			}
+		}
+		mediaKey := firstNonEmpty(
+			cardBindingString(bindings, "broadcast_media_key"),
+			cardBindingString(bindings, "broadcast_media_id"),
+			cardBindingString(bindings, "media_key"),
+		)
+		if bID != "" || mediaKey != "" {
+			bThumb, bW, bH := extractCardImage(bindings,
+				"broadcast_thumbnail_original", "broadcast_thumbnail_x_large", "broadcast_thumbnail_large", "broadcast_thumbnail",
+				"player_image_original", "player_image_large", "thumbnail_original",
+			)
+			if bThumb == "" {
+				bThumb = thumbURL
+			}
+			bw := int(firstPositiveInt64(cardBindingInt(bindings, "broadcast_width"), int64(bW), int64(width)))
+			bh := int(firstPositiveInt64(cardBindingInt(bindings, "broadcast_height"), int64(bH), int64(height)))
+			bTitle := firstNonEmpty(
+				cardBindingString(bindings, "broadcast_title"),
+				cardBindingString(bindings, "title"),
+			)
+			tw.PendingBroadcasts = append(tw.PendingBroadcasts, BroadcastRef{
+				BroadcastID:  bID,
+				MediaKey:     mediaKey,
+				Title:        bTitle,
+				ThumbnailURL: bThumb,
+				Width:        bw,
+				Height:       bh,
+			})
+		}
+	}
+
 	// Avoid pulling webpage preview thumbnails from ordinary summary/summary_large_image link cards.
 	_ = cardName
 }
@@ -894,12 +943,16 @@ func extractReferencedTweetRefs(tw *Tweet, leg, noteTweet map[string]any) []Twee
 				continue
 			}
 			ref, err := ParseURL(expanded)
-			if err != nil || ref.TweetID == "" || seen[ref.TweetID] {
+			if err != nil || !ref.HasTarget() {
 				continue
 			}
-			seen[ref.TweetID] = true
+			refKey := ref.TargetKey()
+			if seen[refKey] {
+				continue
+			}
+			seen[refKey] = true
 			low := strings.ToLower(expanded)
-			if strings.Contains(low, "/video/") || strings.Contains(low, "/photo/") {
+			if ref.BroadcastID != "" || strings.Contains(low, "/video/") || strings.Contains(low, "/photo/") {
 				mediaURLs = append(mediaURLs, ref)
 			} else {
 				otherURLs = append(otherURLs, ref)

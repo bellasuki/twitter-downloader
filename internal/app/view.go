@@ -157,7 +157,7 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorOnBrand))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.3.1").Style(stylePill, s.Background(colorSubtle), s.TextColor(colorMutedFg))
+			ui.Text("v2.3.2").Style(stylePill, s.Background(colorSubtle), s.TextColor(colorMutedFg))
 		})
 
 		// Primary view navigation pills inside a Yurui Ink segmented container.
@@ -302,7 +302,7 @@ func (a *App) inputCard(compact bool) {
 		ui.Column().Style(styleCard).Children(func() {
 			ui.TextArea(a.InputText).
 				Lines(2, maxLines).
-				Placeholder("粘贴一条或多条 X / Twitter 推文链接（支持 x.com / twitter.com / fxtwitter / vxtwitter / t.co 或推文 ID）").
+				Placeholder("粘贴一条或多条 X / Twitter 推文或直播回放链接（支持 /status/、/i/broadcasts/、pscp.tv、t.co 或推文 ID）").
 				OnSubmit(func() {
 					if !a.Parsing.Peek() {
 						a.ParseInput()
@@ -1082,7 +1082,7 @@ func (a *App) queueItemRow(row *QueueRow) {
 					return s.TextColor(s.Palette.Success)
 				case downloader.StatusFailed:
 					return s.TextColor(s.Palette.Danger)
-				case downloader.StatusConverting:
+				case downloader.StatusMuxing, downloader.StatusConverting:
 					return s.TextColor(colorGIFFg)
 				default:
 					return s.TextColor(colorBrandBg)
@@ -1180,7 +1180,7 @@ func statusColors(st downloader.Status) (bg, fg s.Color) {
 	switch st {
 	case downloader.StatusDownloading:
 		return colorVideoBg, colorVideoFg
-	case downloader.StatusConverting:
+	case downloader.StatusMuxing, downloader.StatusConverting:
 		return colorGIFBg, colorGIFFg
 	case downloader.StatusDone:
 		return colorOkBg, colorOkFg

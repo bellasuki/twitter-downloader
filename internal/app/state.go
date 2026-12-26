@@ -911,7 +911,7 @@ func (a *App) ParseInput() {
 
 	refs := twitter.ExtractRefs(raw)
 	if len(refs) == 0 {
-		showErrorToast(c, "未识别到有效链接", "支持 x.com、twitter.com、fxtwitter、vxtwitter、t.co 或 15-22 位推文 ID")
+		showErrorToast(c, "未识别到有效链接", "支持 x.com 推文/直播回放 (/i/broadcasts/...)、twitter.com、pscp.tv、t.co 或 15-22 位推文 ID")
 		return
 	}
 
@@ -1011,7 +1011,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 						err = fmt.Errorf("当前环境未初始化 X 登录态解析服务，请重启应用或退出登录后重试")
 					} else {
 						targetRef := r
-						if targetRef.TweetID == "" && targetRef.ShortURL != "" {
+						if !targetRef.HasTarget() && targetRef.ShortURL != "" {
 							if exp, ok := a.resolver.(shortURLExpander); ok {
 								expanded, expErr := exp.ExpandShortURL(ctx, targetRef.ShortURL)
 								if expErr != nil {
@@ -1020,7 +1020,7 @@ func (a *App) parseRefs(c *ui.Context, refs []twitter.TweetRef) {
 									targetRef = expanded
 								}
 							} else {
-								err = fmt.Errorf("无法展开短链接 %s（请粘贴完整 x.com 推文链接）", targetRef.ShortURL)
+								err = fmt.Errorf("无法展开短链接 %s（请粘贴完整 x.com 推文或直播链接）", targetRef.ShortURL)
 							}
 						}
 						if err == nil {
@@ -1340,6 +1340,7 @@ func (a *App) EnqueueMedia(row *MediaRow) {
 		MediaIndex:   row.Item.Index,
 		MediaType:    row.Item.Type,
 		MediaURL:     v.URL,
+		AudioURL:     v.AudioURL,
 		Container:    v.Container,
 		QualityTag:   v.QualityTag(),
 		OutputDir:    a.OutputDir.Peek(),
@@ -1390,6 +1391,7 @@ func (a *App) enqueueRowsBatch(c *ui.Context, rows []*MediaRow) {
 			MediaIndex:   row.Item.Index,
 			MediaType:    row.Item.Type,
 			MediaURL:     v.URL,
+			AudioURL:     v.AudioURL,
 			Container:    v.Container,
 			QualityTag:   v.QualityTag(),
 			OutputDir:    outDir,
@@ -1740,6 +1742,8 @@ func formatQueueDetail(snap downloader.Snapshot) string {
 			fmt.Fprintf(&b, " · %s/s", twitter.FormatBytes(int64(snap.SpeedBPS)))
 		}
 		return b.String()
+	case downloader.StatusMuxing:
+		return "正在无损封装为 MP4（免 ffmpeg）…"
 	case downloader.StatusConverting:
 		return "正在优化自适应调色板并转为 .gif…"
 	case downloader.StatusDone:

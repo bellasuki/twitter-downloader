@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -38,7 +40,7 @@ const xPreloadJS = `(function() {
     }
   }
 
-  const ignoredOpsRe = /^(HomeTimeline|HomeLatestTimeline|Explore|Trends|Sidebar|WhoToFollow|ConnectTab|Recommended|Notifications|Inbox|DM|AudioSpace|List|Community|Bookmark|Settings|Subscriptions|Grok|Create|Delete|Favorite|Retweet|Unretweet|Follow|Unfollow|Block|Mute|Report|AboutAccount|UserBusinessProfile|Followers|Following|BlueVerifiedFollowers|VerifiedFollowers|Subscribers|Likes|Favoriters|Retweeters|SearchTypeahead|DataSaver|PinnedTimelines|FetchDraft|FetchScheduled|Onboarding|Auth|Consent|Privacy|Safety|Device|Push|Badge|Unread|Job|Commerce|Shopping|LiveEvent|Broadcast|Topic|Place|Geo|Curated|Moment|Poll|Card|AltText|Translate|Birdwatch|CommunityNote|Premium|SuperFollow|TipJar|Affiliate)/i;
+  const ignoredOpsRe = /^(HomeTimeline|HomeLatestTimeline|Explore|Trends|Sidebar|WhoToFollow|ConnectTab|Recommended|Notifications|Inbox|DM|AudioSpace|List|Community|Bookmark|Settings|Subscriptions|Grok|Create|Delete|Favorite|Retweet|Unretweet|Follow|Unfollow|Block|Mute|Report|AboutAccount|UserBusinessProfile|Followers|Following|BlueVerifiedFollowers|VerifiedFollowers|Subscribers|Likes|Favoriters|Retweeters|SearchTypeahead|DataSaver|PinnedTimelines|FetchDraft|FetchScheduled|Onboarding|Auth|Consent|Privacy|Safety|Device|Push|Badge|Unread|Job|Commerce|Shopping|Topic|Place|Geo|Curated|Moment|Poll|Card|AltText|Translate|Birdwatch|CommunityNote|Premium|SuperFollow|TipJar|Affiliate)/i;
 
   function classify(url) {
     if (!url || typeof url !== 'string') return '';
@@ -47,11 +49,15 @@ const xPreloadJS = `(function() {
       rememberOp(op);
       if (/^(UserByScreenName|UserByRestId|ProfileSpotlights)/i.test(op)) return 'profile';
       if (/^(TweetDetail|TweetResultByRestId|TweetResultsByRestIds|TweetResultById)/i.test(op)) return 'tweet';
+      if (/^(BroadcastQuery|Broadcast|LiveEvent|PeriscopeBroadcast)/i.test(op)) return 'broadcast';
       if (/^Viewer$/i.test(op)) return 'viewer';
       if (/^(UserMedia|UserVideo|UserPhoto|ProfileMedia|ProfileVideo|MediaTimeline|VideoTimeline|UserProfileMedia|UserProfileVideo)/i.test(op)) return 'media';
       if (/^(UserTweets|UserHighlights|ProfileTweets)/i.test(op)) return 'tweets';
       if (op && !ignoredOpsRe.test(op)) return 'maybe_media';
       return '';
+    }
+    if (url.includes('/live_video_stream/status/') || url.includes('/api/v2/accessVideoPublic')) {
+      return 'live_stream';
     }
     if (url.includes('/videos/tweet/config/')) {
       return 'video_config';
@@ -350,6 +356,25 @@ const xPreloadJS = `(function() {
       return target;
     },
     detectMe: detectMe,
+    fetchLiveStream: function(mediaKey) {
+      if (!mediaKey || typeof mediaKey !== 'string') return false;
+      try {
+        const m = document.cookie.match(/(?:^|;\s*)ct0=([^;]+)/);
+        const ct0 = m ? decodeURIComponent(m[1]) : '';
+        const target = '/i/api/1.1/live_video_stream/status/' + encodeURIComponent(mediaKey) +
+          '?client=web&use_syndication_guest_id=false&cookie_set_host=x.com';
+        const headers = {
+          'authorization': 'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
+          'x-twitter-active-user': 'yes',
+          'x-twitter-auth-type': 'OAuth2Session',
+        };
+        if (ct0) headers['x-csrf-token'] = ct0;
+        window.fetch(target, { credentials: 'include', headers: headers }).catch(function() {});
+        return true;
+      } catch (_) {
+        return false;
+      }
+    },
   };
 })();`
 
@@ -504,7 +529,7 @@ func attachReferencedMedia(tw, sub *twitter.Tweet, ref twitter.TweetRef) bool {
 		return false
 	}
 	lowRaw := strings.ToLower(ref.RawInput)
-	if strings.Contains(lowRaw, "/video/") || strings.Contains(lowRaw, "/photo/") {
+	if ref.BroadcastID != "" || strings.Contains(lowRaw, "/video/") || strings.Contains(lowRaw, "/photo/") {
 		for _, m := range sub.AllMedia(true) {
 			m.Index = len(tw.Media) + 1
 			m.TweetID = tw.ID
@@ -520,6 +545,145 @@ func attachReferencedMedia(tw, sub *twitter.Tweet, ref twitter.TweetRef) bool {
 		return true
 	}
 	return false
+}
+
+func mergeBroadcastInfo(dst, src *twitter.BroadcastInfo) *twitter.BroadcastInfo {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		cp := *src
+		return &cp
+	}
+	cp := *dst
+	if src.BroadcastID != "" {
+		cp.BroadcastID = src.BroadcastID
+	}
+	if src.MediaKey != "" {
+		cp.MediaKey = src.MediaKey
+	}
+	if src.Title != "" {
+		cp.Title = src.Title
+	}
+	if src.State != "" {
+		cp.State = src.State
+	}
+	if src.AvailableForReplay {
+		cp.AvailableForReplay = true
+	}
+	if src.Author.ScreenName != "" {
+		cp.Author.ScreenName = src.Author.ScreenName
+	}
+	if src.Author.Name != "" {
+		cp.Author.Name = src.Author.Name
+	}
+	if src.Author.AvatarURL != "" {
+		cp.Author.AvatarURL = src.Author.AvatarURL
+	}
+	if src.ThumbnailURL != "" {
+		cp.ThumbnailURL = src.ThumbnailURL
+	}
+	if src.Width > 0 {
+		cp.Width = src.Width
+	}
+	if src.Height > 0 {
+		cp.Height = src.Height
+	}
+	if src.DurationSec > 0 {
+		cp.DurationSec = src.DurationSec
+	}
+	if src.CreatedTimestamp > 0 {
+		cp.CreatedTimestamp = src.CreatedTimestamp
+		cp.CreatedAt = src.CreatedAt
+	}
+	if src.PlaybackURL != "" {
+		cp.PlaybackURL = src.PlaybackURL
+	}
+	return &cp
+}
+
+func parseLiveStreamEvent(ev capturedEvent, fallbackBroadcastID string) (playbackURL, streamStatus string, extraInfo *twitter.BroadcastInfo) {
+	if ev.Status >= 400 || len(ev.Body) < 2 {
+		return "", "", nil
+	}
+	if pb, st, err := twitter.ParseLiveVideoStreamStatus([]byte(ev.Body)); err == nil && pb != "" {
+		return pb, st, nil
+	} else if st != "" {
+		streamStatus = st
+	}
+	if info, err := twitter.ParsePeriscopePublicJSON([]byte(ev.Body), fallbackBroadcastID); err == nil && info != nil && info.PlaybackURL != "" {
+		return info.PlaybackURL, info.State, info
+	}
+	return "", streamStatus, nil
+}
+
+func buildResolvedBroadcastTweet(ctx context.Context, client *http.Client, broadcastID string, info *twitter.BroadcastInfo, playbackURL string) *twitter.Tweet {
+	if info == nil {
+		info = &twitter.BroadcastInfo{BroadcastID: broadcastID}
+	}
+	if info.BroadcastID == "" {
+		info.BroadcastID = broadcastID
+	}
+	if playbackURL != "" {
+		info.PlaybackURL = playbackURL
+	}
+	variants, err := twitter.ResolveHLSVariants(ctx, client, info.PlaybackURL, info.Width, info.Height)
+	source := "X 登录态 · 直播回放"
+	if err != nil || len(variants) == 0 {
+		// Keep the signed master m3u8 URL even if *.pscp.tv is temporarily unreachable so the user
+		// still sees the broadcast card, cover image, copyable m3u8 link, and proxy diagnosis on download.
+		variants = nil
+		source = "X 登录态 · 直播回放 (HLS)"
+	}
+	return twitter.BuildBroadcastTweet(info, variants, source)
+}
+
+func attachBroadcastStreamMedia(ctx context.Context, client *http.Client, tw *twitter.Tweet, bRef twitter.BroadcastRef, playbackURL string) bool {
+	if tw == nil || strings.TrimSpace(playbackURL) == "" {
+		return false
+	}
+	variants, err := twitter.ResolveHLSVariants(ctx, client, playbackURL, bRef.Width, bRef.Height)
+	if err != nil || len(variants) == 0 {
+		info := &twitter.BroadcastInfo{
+			BroadcastID:  bRef.BroadcastID,
+			MediaKey:     bRef.MediaKey,
+			ThumbnailURL: bRef.ThumbnailURL,
+			Width:        bRef.Width,
+			Height:       bRef.Height,
+			PlaybackURL:  playbackURL,
+		}
+		tmp := twitter.BuildBroadcastTweet(info, nil, "")
+		if len(tmp.Media) == 0 {
+			return false
+		}
+		variants = tmp.Media[0].Variants
+	}
+	if len(variants) == 0 {
+		return false
+	}
+	w, h := bRef.Width, bRef.Height
+	if variants[0].Width > 0 && variants[0].Height > 0 {
+		w, h = variants[0].Width, variants[0].Height
+	}
+	id := bRef.MediaKey
+	if id == "" {
+		id = bRef.BroadcastID
+	}
+	if id == "" {
+		id = fmt.Sprintf("%s_bc_%d", tw.ID, len(tw.Media)+1)
+	}
+	tw.Media = append(tw.Media, twitter.MediaItem{
+		ID:           id,
+		TweetID:      tw.ID,
+		AuthorHandle: tw.Author.ScreenName,
+		Index:        len(tw.Media) + 1,
+		Type:         twitter.MediaVideo,
+		ThumbnailURL: bRef.ThumbnailURL,
+		Width:        w,
+		Height:       h,
+		Variants:     variants,
+	})
+	return true
 }
 
 func isXLoginFlowURL(raw string) bool {

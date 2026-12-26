@@ -9,6 +9,8 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -252,9 +254,9 @@ func (a *App) loadPreviewStream(c *ui.Context, seq uint64, row *MediaRow, v twit
 	_ = c
 }
 
-// startPreviewStreamProxy spins up a single-stream ephemeral 127.0.0.1 HTTP forwarder backed by
-// the app's ProxyRouter so OS media players (e.g. Windows Media Foundation) can stream Twitter
-// MP4s seamlessly even when the user configures a custom SOCKS5 or HTTP proxy.
+// startPreviewStreamProxy spins up an ephemeral 127.0.0.1 HTTP forwarder backed by the app's
+// ProxyRouter so OS media players (Windows Media Foundation / Android MediaPlayer) can stream
+// Twitter MP4s and HLS (.m3u8) broadcast replays seamlessly through custom HTTP/SOCKS5 proxies.
 func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -262,16 +264,21 @@ func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) 
 	}
 	var tok [8]byte
 	_, _ = rand.Read(tok[:])
-	path := "/" + hex.EncodeToString(tok[:]) + ".mp4"
+	prefix := "/" + hex.EncodeToString(tok[:])
+	isHLS := strings.Contains(strings.ToLower(targetURL), ".m3u8")
+	entryPath := prefix + ".mp4"
+	if isHLS {
+		entryPath = prefix + ".m3u8"
+	}
+	relayPath := prefix + "/proxy"
 	client := a.proxyRouter.NewHTTPClient(0)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+	serveTarget := func(w http.ResponseWriter, r *http.Request, upstream string) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, nil)
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream, nil)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
@@ -287,6 +294,25 @@ func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) 
 		}
 		defer resp.Body.Close()
 
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		isPlaylistResp := strings.Contains(ct, "mpegurl") || strings.Contains(strings.ToLower(upstream), ".m3u8")
+		if isPlaylistResp && resp.StatusCode == http.StatusOK && r.Method == http.MethodGet {
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if rerr != nil {
+				http.Error(w, rerr.Error(), http.StatusBadGateway)
+				return
+			}
+			baseStr := upstream
+			if resp.Request != nil && resp.Request.URL != nil {
+				baseStr = resp.Request.URL.String()
+			}
+			rewritten := rewritePreviewHLSPlaylist(raw, baseStr, "http://"+ln.Addr().String()+relayPath)
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(rewritten)
+			return
+		}
+
 		for _, h := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
 			if val := resp.Header.Get(h); val != "" {
 				w.Header().Set(h, val)
@@ -296,6 +322,20 @@ func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) 
 		if r.Method != http.MethodHead {
 			_, _ = io.Copy(w, resp.Body)
 		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(entryPath, func(w http.ResponseWriter, r *http.Request) {
+		serveTarget(w, r, targetURL)
+	})
+	mux.HandleFunc(relayPath, func(w http.ResponseWriter, r *http.Request) {
+		u := strings.TrimSpace(r.URL.Query().Get("u"))
+		parsed, perr := url.Parse(u)
+		if perr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+			http.Error(w, "invalid target", http.StatusBadRequest)
+			return
+		}
+		serveTarget(w, r, parsed.String())
 	})
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -309,7 +349,46 @@ func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) 
 		_ = srv.Shutdown(ctx)
 		_ = ln.Close()
 	}
-	return "http://" + ln.Addr().String() + path, stop, nil
+	return "http://" + ln.Addr().String() + entryPath, stop, nil
+}
+
+func rewritePreviewHLSPlaylist(raw []byte, baseURL, relayEndpoint string) []byte {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return raw
+	}
+	proxyOf := func(refStr string) string {
+		ref, rerr := url.Parse(strings.TrimSpace(refStr))
+		if rerr != nil {
+			return refStr
+		}
+		abs := base.ResolveReference(ref).String()
+		return relayEndpoint + "?u=" + url.QueryEscape(abs)
+	}
+	var out strings.Builder
+	lines := strings.Split(string(raw), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			out.WriteString(line)
+		} else if strings.HasPrefix(trimmed, "#") {
+			// Rewrite URI="..." attributes inside #EXT-X-MAP / #EXT-X-KEY / #EXT-X-MEDIA tags.
+			if idx := strings.Index(line, `URI="`); idx >= 0 {
+				rest := line[idx+5:]
+				if endQ := strings.IndexByte(rest, '"'); endQ > 0 {
+					origURI := rest[:endQ]
+					line = line[:idx+5] + proxyOf(origURI) + rest[endQ:]
+				}
+			}
+			out.WriteString(line)
+		} else {
+			out.WriteString(proxyOf(trimmed))
+		}
+		if i+1 < len(lines) {
+			out.WriteByte('\n')
+		}
+	}
+	return []byte(out.String())
 }
 
 // ClosePreview closes the preview modal and frees any active video decoder and preview image resources.

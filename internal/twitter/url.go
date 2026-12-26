@@ -7,19 +7,38 @@ import (
 	"strings"
 )
 
-// TweetRef represents a parsed reference to a single tweet or an unexpanded t.co shortlink.
+// TweetRef represents a parsed reference to a single tweet, an X/Periscope broadcast, or an unexpanded t.co shortlink.
 type TweetRef struct {
-	RawInput   string
-	ScreenName string
-	TweetID    string
-	ShortURL   string
+	RawInput    string
+	ScreenName  string
+	TweetID     string
+	BroadcastID string
+	ShortURL    string
+}
+
+// HasTarget reports whether the ref already points to a concrete tweet or broadcast ID.
+func (r TweetRef) HasTarget() bool {
+	return r.TweetID != "" || r.BroadcastID != ""
+}
+
+// TargetKey returns a deduplication key identifying this ref.
+func (r TweetRef) TargetKey() string {
+	if r.TweetID != "" {
+		return r.TweetID
+	}
+	if r.BroadcastID != "" {
+		return "broadcast:" + r.BroadcastID
+	}
+	return r.ShortURL
 }
 
 var (
-	statusPathRE = regexp.MustCompile(`^/(?:(?:i/web|i|[^/]+)/)?status(?:es)?/(\d{5,22})(?:/.*)?$`)
-	rawTweetIDRE = regexp.MustCompile(`^\d{15,22}$`)
-	urlExtractRE = regexp.MustCompile(`https?://[^\s<>"'\]\)）】，。；]+`)
-	// Supported Twitter/X and mirror/embed domains.
+	statusPathRE    = regexp.MustCompile(`^/(?:(?:i/web|i|[^/]+)/)?status(?:es)?/(\d{5,22})(?:/.*)?$`)
+	broadcastPathRE = regexp.MustCompile(`^/i/broadcasts/([A-Za-z0-9_-]{6,64})(?:/.*)?$`)
+	periscopePathRE = regexp.MustCompile(`^/(?:w|[^/]+)/([A-Za-z0-9_-]{6,64})(?:/.*)?$`)
+	rawTweetIDRE    = regexp.MustCompile(`^\d{15,22}$`)
+	urlExtractRE    = regexp.MustCompile(`https?://[^\s<>"'\]\)）】，。；]+`)
+	// Supported Twitter/X, broadcast/Periscope, and mirror/embed domains.
 	allowedTweetHosts = map[string]bool{
 		"x.com":              true,
 		"www.x.com":          true,
@@ -43,9 +62,15 @@ var (
 		"xcancel.com":        true,
 		"nitter.net":         true,
 	}
+	periscopeHosts = map[string]bool{
+		"pscp.tv":          true,
+		"www.pscp.tv":      true,
+		"periscope.tv":     true,
+		"www.periscope.tv": true,
+	}
 )
 
-// ParseURL parses a single Twitter/X URL, mirror URL, t.co shortlink, or numeric tweet ID.
+// ParseURL parses a single Twitter/X URL, broadcast URL, mirror URL, t.co shortlink, or numeric tweet ID.
 func ParseURL(raw string) (TweetRef, error) {
 	trimmed := strings.TrimSpace(raw)
 	trimmed = strings.Trim(trimmed, "<>\"'()[].,;（），。；【】")
@@ -68,7 +93,7 @@ func ParseURL(raw string) (TweetRef, error) {
 
 	u, err := url.Parse(candidate)
 	if err != nil || u.Host == "" {
-		return TweetRef{}, fmt.Errorf("无法识别的推文链接: %s", trimmed)
+		return TweetRef{}, fmt.Errorf("无法识别的推文或直播链接: %s", trimmed)
 	}
 
 	host := strings.ToLower(u.Hostname())
@@ -79,13 +104,32 @@ func ParseURL(raw string) (TweetRef, error) {
 		}, nil
 	}
 
+	if periscopeHosts[host] {
+		if m := periscopePathRE.FindStringSubmatch(u.Path); len(m) == 2 {
+			return TweetRef{
+				RawInput:    trimmed,
+				ScreenName:  "i",
+				BroadcastID: m[1],
+			}, nil
+		}
+		return TweetRef{}, fmt.Errorf("链接中未找到有效的直播 ID: %s", trimmed)
+	}
+
 	if !isSupportedHost(host) {
-		return TweetRef{}, fmt.Errorf("不支持的域名 %q（仅支持 x.com / twitter.com / fxtwitter / vxtwitter / t.co）", host)
+		return TweetRef{}, fmt.Errorf("不支持的域名 %q（仅支持 x.com / twitter.com / pscp.tv / fxtwitter / vxtwitter / t.co）", host)
+	}
+
+	if bm := broadcastPathRE.FindStringSubmatch(u.Path); len(bm) == 2 {
+		return TweetRef{
+			RawInput:    trimmed,
+			ScreenName:  "i",
+			BroadcastID: bm[1],
+		}, nil
 	}
 
 	m := statusPathRE.FindStringSubmatch(u.Path)
 	if len(m) != 2 {
-		return TweetRef{}, fmt.Errorf("链接中未找到有效的推文状态 ID: %s", trimmed)
+		return TweetRef{}, fmt.Errorf("链接中未找到有效的推文或直播 ID: %s", trimmed)
 	}
 
 	screenName := extractScreenName(u.Path)
@@ -96,16 +140,13 @@ func ParseURL(raw string) (TweetRef, error) {
 	}, nil
 }
 
-// ExtractRefs extracts all unique Twitter/X links or standalone tweet IDs from multi-line or free-form text.
+// ExtractRefs extracts all unique Twitter/X links, broadcast links, or standalone tweet IDs from multi-line or free-form text.
 func ExtractRefs(input string) []TweetRef {
 	var refs []TweetRef
 	seen := make(map[string]bool)
 
 	addRef := func(ref TweetRef) {
-		key := ref.TweetID
-		if key == "" {
-			key = ref.ShortURL
-		}
+		key := ref.TargetKey()
 		if key == "" || seen[key] {
 			return
 		}
@@ -138,7 +179,7 @@ func looksLikeTweetDomain(s string) bool {
 		return false
 	}
 	host := strings.ToLower(s[:slash])
-	return host == "t.co" || isSupportedHost(host)
+	return host == "t.co" || periscopeHosts[host] || isSupportedHost(host)
 }
 
 func isSupportedHost(host string) bool {

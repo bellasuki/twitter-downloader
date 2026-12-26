@@ -570,7 +570,7 @@ func (a *App) mobileLinksTab() {
 				ui.TextInputBase(a.InputText).
 					Keyboard(ui.KeyboardURL).
 					ReturnKey(ui.ReturnGo).
-					Placeholder("粘贴 X 推文链接…").
+					Placeholder("粘贴 X 推文或直播链接…").
 					OnSubmit(func() {
 						if !a.Parsing.Peek() {
 							a.Haptic("light")
@@ -1918,7 +1918,7 @@ func (a *App) mobileQueueItemCard(row *QueueRow) {
 							return s.TextColor(s.Palette.Success)
 						case downloader.StatusFailed:
 							return s.TextColor(s.Palette.Danger)
-						case downloader.StatusConverting:
+						case downloader.StatusMuxing, downloader.StatusConverting:
 							return s.TextColor(colorGIFFg)
 						default:
 							return s.TextColor(colorBrandBg)
@@ -2233,7 +2233,7 @@ func (a *App) mobileSettingsSheet() {
 					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(4, 16)).Children(func() {
-						ui.Text("XFlow v2.3.1 · Material Design 3").Style(styleMetaText)
+						ui.Text("XFlow v2.3.2 · Material Design 3").Style(styleMetaText)
 					})
 				})
 			})

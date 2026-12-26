@@ -2026,7 +2026,7 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleSheet(tt)
-	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.3.1 · Material Design 3") {
+	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.3.2 · Material Design 3") {
 		t.Fatalf("mobile settings sheet missing Android standards sections: %q", tt.Texts())
 	}
 	if err := tt.Click("浅色模式"); err != nil {
@@ -2329,5 +2329,89 @@ func TestYuruiInkThemeAndMultiPhotoGallery(t *testing.T) {
 	settleSheet(mtt)
 	if len(mobApp.PreviewGallery.Peek()) != 0 {
 		t.Error("expected PreviewGallery to clear when preview closes")
+	}
+}
+
+func TestBroadcastReplayUIFlowAndPreviewProxy(t *testing.T) {
+	thumb := makeTestThumbnail(t, 45, 70, 120)
+	authSvc := &mockAuthService{
+		available:  true,
+		loggedIn:   true,
+		screenName: "clearlo26108463",
+		authTweet: &twitter.Tweet{
+			ID:     "broadcast_2PORONnBBLPAPO",
+			URL:    "https://x.com/i/broadcasts/2PORONnBBLPAPO",
+			Source: "X 登录态 · 直播回放",
+			Author: twitter.Author{Name: "Live Streamer", ScreenName: "livestreamer"},
+			Text:   "Live Replay Session",
+			Media: []twitter.MediaItem{
+				{
+					ID:           "28_2004512345678901234",
+					TweetID:      "2PORONnBBLPAPO",
+					AuthorHandle: "livestreamer",
+					Index:        1,
+					Type:         twitter.MediaVideo,
+					ThumbnailURL: "https://pbs.twimg.com/media/bcover.jpg",
+					Width:        1280,
+					Height:       720,
+					DurationSec:  4215,
+					Variants: []twitter.Variant{
+						{
+							URL:         "https://prod-fastly-p.video.pscp.tv/Transcoding/v1/hls/abc/playlist_720p.m3u8?type=replay",
+							Container:   "m3u8",
+							ContentType: "application/x-mpegURL",
+							Width:       1280,
+							Height:      720,
+							Bitrate:     2600000,
+							Label:       "720p (1280×720) · 2.6 Mbps · HLS",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	application := New(Options{
+		AuthService: authSvc,
+		OutputDir:   t.TempDir(),
+		LoadThumbnail: func(_ context.Context, _ string) (ui.ImageSource, error) {
+			return thumb, nil
+		},
+		Platform: PlatformHooks{CustomChrome: true, SupportsFolder: true},
+	})
+	application.AuthLoggedIn.Set(true)
+	application.AuthScreenName.Set("clearlo26108463")
+
+	tt := ui.NewTester(application.View, 1180, 780)
+	defer tt.Close()
+
+	// Exact user scenario: paste https://x.com/i/broadcasts/2PORONnBBLPAPO and click 解析链接.
+	application.InputText.Set("https://x.com/i/broadcasts/2PORONnBBLPAPO")
+	tt.Frame()
+	if err := tt.Click("解析链接"); err != nil {
+		t.Fatal(err)
+	}
+	pumpUntil(t, tt, 3*time.Second, func() bool {
+		return !application.Parsing.Peek() && len(application.Tweets.Peek()) == 1
+	})
+	if tt.HasText("未识别到有效链接") {
+		t.Fatalf("broadcast URL must be recognized cleanly, got texts: %q", tt.Texts())
+	}
+	if !tt.HasText("Live Replay Session") || !tt.HasText("X 登录态 · 直播回放") || !tt.HasText("1:10:15") {
+		t.Fatalf("expected broadcast replay card with H:MM:SS duration, got texts: %q", tt.Texts())
+	}
+
+	// Verify HLS preview playlist rewriting resolves relative child/segment and EXT-X-MAP URIs.
+	rawPL := []byte("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\nseg_001.ts?tok=1\n")
+	rewritten := string(rewritePreviewHLSPlaylist(
+		rawPL,
+		"https://prod-fastly-p.video.pscp.tv/Transcoding/v1/hls/abc/playlist_720p.m3u8?type=replay",
+		"http://127.0.0.1:9999/tok/proxy",
+	))
+	if !strings.Contains(rewritten, "http://127.0.0.1:9999/tok/proxy?u=https%3A%2F%2Fprod-fastly-p.video.pscp.tv%2FTranscoding%2Fv1%2Fhls%2Fabc%2Finit.mp4") {
+		t.Fatalf("expected EXT-X-MAP URI rewritten through local proxy, got:\n%s", rewritten)
+	}
+	if !strings.Contains(rewritten, "http://127.0.0.1:9999/tok/proxy?u=https%3A%2F%2Fprod-fastly-p.video.pscp.tv%2FTranscoding%2Fv1%2Fhls%2Fabc%2Fseg_001.ts%3Ftok%3D1") {
+		t.Fatalf("expected relative .ts segment URI rewritten through local proxy, got:\n%s", rewritten)
 	}
 }

@@ -39,9 +39,10 @@ type Author struct {
 	AvatarURL  string `json:"avatar_url,omitempty"`
 }
 
-// Variant represents a downloadable file variant (e.g. a specific resolution/bitrate MP4).
+// Variant represents a downloadable file variant (e.g. a specific resolution/bitrate MP4 or HLS stream).
 type Variant struct {
 	URL         string `json:"url"`
+	AudioURL    string `json:"audio_url,omitempty"`
 	ContentType string `json:"content_type"`
 	Container   string `json:"container,omitempty"`
 	Codec       string `json:"codec,omitempty"`
@@ -50,6 +51,13 @@ type Variant struct {
 	Height      int    `json:"height,omitempty"`
 	Size        int64  `json:"size,omitempty"`
 	Label       string `json:"label"`
+}
+
+// IsHLS reports whether this variant points to an HLS (.m3u8) playlist rather than a single progressive file.
+func (v Variant) IsHLS() bool {
+	ct := strings.ToLower(v.ContentType)
+	c := strings.ToLower(v.Container)
+	return strings.Contains(ct, "mpegurl") || c == "m3u8" || strings.Contains(strings.ToLower(v.URL), ".m3u8")
 }
 
 // QualityTag returns a short filename-safe quality suffix such as "1080p" or "orig".
@@ -129,7 +137,8 @@ func (m MediaItem) ResolutionText() string {
 	return ""
 }
 
-// DurationText formats the clip duration as MM:SS, or empty for photos / unknown duration.
+// DurationText formats the clip duration as MM:SS (or H:MM:SS for livestreams >= 1 hour),
+// or empty for photos / unknown duration.
 func (m MediaItem) DurationText() string {
 	if m.DurationSec <= 0 {
 		return ""
@@ -137,6 +146,12 @@ func (m MediaItem) DurationText() string {
 	total := int(math.Round(m.DurationSec))
 	if total < 1 {
 		total = 1
+	}
+	if total >= 3600 {
+		hrs := total / 3600
+		mins := (total % 3600) / 60
+		secs := total % 60
+		return fmt.Sprintf("%d:%02d:%02d", hrs, mins, secs)
 	}
 	mins := total / 60
 	secs := total % 60
@@ -154,22 +169,34 @@ type VMAPRef struct {
 	DurationSec  float64
 }
 
-// Tweet holds the normalized metadata and extracted media items for one X/Twitter status.
+// BroadcastRef holds metadata from an embedded X Broadcast / Periscope card that requires
+// resolving via live_video_stream/status/{media_key} or /i/broadcasts/{id}.
+type BroadcastRef struct {
+	BroadcastID  string
+	MediaKey     string
+	Title        string
+	ThumbnailURL string
+	Width        int
+	Height       int
+}
+
+// Tweet holds the normalized metadata and extracted media items for one X/Twitter status or broadcast.
 type Tweet struct {
-	ID                  string      `json:"id"`
-	URL                 string      `json:"url"`
-	Source              string      `json:"source"`
-	Author              Author      `json:"author"`
-	Text                string      `json:"text"`
-	CreatedAt           string      `json:"created_at,omitempty"`
-	CreatedTimestamp    int64       `json:"created_timestamp,omitempty"`
-	Likes               int64       `json:"likes,omitempty"`
-	Reposts             int64       `json:"reposts,omitempty"`
-	Views               int64       `json:"views,omitempty"`
-	Media               []MediaItem `json:"media"`
-	QuotedTweet         *Tweet      `json:"quoted_tweet,omitempty"`
-	PendingVMAPs        []VMAPRef   `json:"-"`
-	ReferencedTweetRefs []TweetRef  `json:"-"`
+	ID                  string         `json:"id"`
+	URL                 string         `json:"url"`
+	Source              string         `json:"source"`
+	Author              Author         `json:"author"`
+	Text                string         `json:"text"`
+	CreatedAt           string         `json:"created_at,omitempty"`
+	CreatedTimestamp    int64          `json:"created_timestamp,omitempty"`
+	Likes               int64          `json:"likes,omitempty"`
+	Reposts             int64          `json:"reposts,omitempty"`
+	Views               int64          `json:"views,omitempty"`
+	Media               []MediaItem    `json:"media"`
+	QuotedTweet         *Tweet         `json:"quoted_tweet,omitempty"`
+	PendingVMAPs        []VMAPRef      `json:"-"`
+	PendingBroadcasts   []BroadcastRef `json:"-"`
+	ReferencedTweetRefs []TweetRef     `json:"-"`
 }
 
 // AccountProfile holds summary metadata for an X/Twitter account.
@@ -277,6 +304,8 @@ func formatVariantLabel(mediaType MediaType, v Variant) string {
 		parts = append(parts, fmt.Sprintf("4K (%d×%d)", v.Width, v.Height))
 	} else if v.Width > 0 && v.Height > 0 {
 		parts = append(parts, fmt.Sprintf("%dp (%d×%d)", shortSide, v.Width, v.Height))
+	} else if v.IsHLS() {
+		parts = append(parts, "HLS 直播回放")
 	} else {
 		parts = append(parts, "MP4")
 	}
@@ -288,6 +317,9 @@ func formatVariantLabel(mediaType MediaType, v Variant) string {
 		} else {
 			parts = append(parts, fmt.Sprintf("%d kbps", v.Bitrate/1000))
 		}
+	}
+	if v.IsHLS() && (v.Width > 0 || v.Bitrate > 0) {
+		parts = append(parts, "HLS")
 	}
 	if v.Size > 0 {
 		parts = append(parts, FormatBytes(v.Size))
@@ -380,6 +412,9 @@ func normalizeAndSortVariants(mediaType MediaType, raw []Variant, fallbackW, fal
 			}
 			if v.Size == 0 {
 				v.Size = existing.Size
+			}
+			if v.AudioURL == "" {
+				v.AudioURL = existing.AudioURL
 			}
 			byKey[key] = v
 		}
