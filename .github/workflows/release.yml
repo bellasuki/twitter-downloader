@@ -123,14 +123,53 @@ jobs:
       - name: Build Android arm64 APK (16 KB page-size compliant)
         run: go tool mygo build -platform android/arm64
 
-      - name: Package Android APK artifact
+      - name: Sign & verify Android APK with persistent release keystore
         env:
           TAG: ${{ steps.meta.outputs.tag }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p dist-android
           APK_PATH=$(find build -maxdepth 3 -name "*.apk" | head -n 1)
           test -n "${APK_PATH}"
-          cp "${APK_PATH}" "dist-android/XFlow-${TAG}-android-arm64.apk"
+          OUT_APK="dist-android/XFlow-${TAG}-android-arm64.apk"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            KS_PATH="${RUNNER_TEMP}/xflow-release.jks"
+            ALIGNED_APK="${RUNNER_TEMP}/aligned.apk"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KS_PATH}"
+            chmod 600 "${KS_PATH}"
+            export KS_PASS="${ANDROID_KEYSTORE_PASSWORD}"
+            export KEY_PASS="${ANDROID_KEY_PASSWORD:-${ANDROID_KEYSTORE_PASSWORD}}"
+
+            "${BUILD_TOOLS}/zipalign" -f -P 16 4 "${APK_PATH}" "${ALIGNED_APK}"
+            "${BUILD_TOOLS}/apksigner" sign \
+              --ks "${KS_PATH}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS:-xflow}" \
+              --ks-pass "env:KS_PASS" \
+              --key-pass "env:KEY_PASS" \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --v4-signing-enabled false \
+              --out "${OUT_APK}" \
+              "${ALIGNED_APK}"
+            rm -f "${KS_PATH}" "${ALIGNED_APK}"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; falling back to ephemeral debug key."
+            cp "${APK_PATH}" "${OUT_APK}"
+          fi
+
+          "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${OUT_APK}"
+          CERT_OUT=$("${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && echo "${CERT_OUT}" | grep -q "CN=Android Debug"; then
+            echo "::error::APK was signed with debug key despite persistent release keystore being configured!"
+            exit 1
+          fi
           ls -lh dist-android
 
       - name: Upload Android build artifact

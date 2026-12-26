@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"twitter-downloader/internal/gifconv"
@@ -26,11 +27,43 @@ import (
 )
 
 const (
-	hlsWorkers       = 4
-	hlsMaxRetries    = 3
-	hlsMaxPlaylistSz = 16 << 20
-	hlsMaxSegmentSz  = 64 << 20
+	hlsDefaultWorkers      = 12
+	hlsMaxWorkers          = 24
+	hlsMaxRetries          = 8
+	hlsDefaultStallTimeout = 10 * time.Second
+	hlsMaxRetryBackoff     = 8 * time.Second
+	hlsMaxPlaylistSz       = 16 << 20
+	hlsMaxSegmentSz        = 64 << 20
+	hlsReadBufSize         = 32 * 1024
+	hlsProgressInterval    = 250 * time.Millisecond
+	hlsSpeedWindow         = 2 * time.Second
+	hlsBrowserUA           = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
+func (m *Manager) getHLSClient() *http.Client {
+	if m.hlsHTTPClient != nil {
+		return m.hlsHTTPClient
+	}
+	return m.httpClient
+}
+
+func (m *Manager) getHLSWorkers() int {
+	w := m.hlsConcurrency
+	if w <= 0 {
+		w = hlsDefaultWorkers
+	}
+	if w > hlsMaxWorkers {
+		w = hlsMaxWorkers
+	}
+	return w
+}
+
+func (m *Manager) getHLSStallTimeout() time.Duration {
+	if m.hlsStallTimeout > 0 {
+		return m.hlsStallTimeout
+	}
+	return hlsDefaultStallTimeout
+}
 
 type hlsSegment struct {
 	URI            string
@@ -65,7 +98,7 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 	playlistURL := req.MediaURL
 	audioPlaylistURL := req.AudioURL
 
-	playlistBody, resolvedURL, err := m.fetchHLSBytes(ctx, playlistURL, hlsMaxPlaylistSz, 0, 0)
+	playlistBody, resolvedURL, err := m.fetchHLSBytes(ctx, playlistURL, hlsMaxPlaylistSz, 0, 0, nil)
 	if err != nil {
 		return 0, finalPath, err
 	}
@@ -77,7 +110,7 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 		if audioPlaylistURL == "" && best.AudioURL != "" {
 			audioPlaylistURL = best.AudioURL
 		}
-		playlistBody, resolvedURL, err = m.fetchHLSBytes(ctx, playlistURL, hlsMaxPlaylistSz, 0, 0)
+		playlistBody, resolvedURL, err = m.fetchHLSBytes(ctx, playlistURL, hlsMaxPlaylistSz, 0, 0, nil)
 		if err != nil {
 			return 0, finalPath, err
 		}
@@ -93,28 +126,34 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 
 	var audioPL *hlsMediaPlaylist
 	if audioPlaylistURL != "" {
-		if abody, aResolved, aErr := m.fetchHLSBytes(ctx, audioPlaylistURL, hlsMaxPlaylistSz, 0, 0); aErr == nil {
+		if abody, aResolved, aErr := m.fetchHLSBytes(ctx, audioPlaylistURL, hlsMaxPlaylistSz, 0, 0, nil); aErr == nil {
 			if parsed, pErr := parseHLSMediaPlaylist(aResolved, abody); pErr == nil && len(parsed.Segments) > 0 {
 				audioPL = parsed
 			}
 		}
 	}
 
-	totalSegs := len(pl.Segments)
+	totalSegs := int64(len(pl.Segments))
 	if audioPL != nil {
-		totalSegs += len(audioPL.Segments)
+		totalSegs += int64(len(audioPL.Segments))
 	}
 
 	var (
-		keyCacheMu sync.Mutex
-		keyCache   = make(map[string][]byte)
-		downloaded int64
-		doneSegs   int
-		started    = time.Now()
-		lastEmit   = started
+		keyCacheMu        sync.Mutex
+		keyCache          = make(map[string][]byte)
+		liveBytes         atomic.Int64
+		completedSegs     atomic.Int64
+		completedSegBytes atomic.Int64
+		initBytes         atomic.Int64
 	)
 
-	getAESKey := func(keyURL string) ([]byte, error) {
+	addLiveBytes := func(delta int64) {
+		if delta != 0 {
+			liveBytes.Add(delta)
+		}
+	}
+
+	getAESKey := func(keyCtx context.Context, keyURL string) ([]byte, error) {
 		keyCacheMu.Lock()
 		if k, ok := keyCache[keyURL]; ok {
 			keyCacheMu.Unlock()
@@ -122,7 +161,7 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 		}
 		keyCacheMu.Unlock()
 
-		raw, _, err := m.fetchHLSBytes(ctx, keyURL, 1024, 0, 0)
+		raw, _, err := m.fetchHLSBytes(keyCtx, keyURL, 1024, 0, 0, nil)
 		if err != nil {
 			return nil, fmt.Errorf("获取 HLS 解密密钥失败: %w", err)
 		}
@@ -136,12 +175,12 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 	}
 
 	fetchSegmentData := func(segCtx context.Context, seg hlsSegment) ([]byte, error) {
-		data, _, err := m.fetchHLSBytes(segCtx, seg.URI, hlsMaxSegmentSz, seg.ByteRangeStart, seg.ByteRangeLen)
+		data, _, err := m.fetchHLSBytes(segCtx, seg.URI, hlsMaxSegmentSz, seg.ByteRangeStart, seg.ByteRangeLen, addLiveBytes)
 		if err != nil {
 			return nil, err
 		}
 		if strings.EqualFold(seg.KeyMethod, "AES-128") && seg.KeyURL != "" {
-			key, kerr := getAESKey(seg.KeyURL)
+			key, kerr := getAESKey(segCtx, seg.KeyURL)
 			if kerr != nil {
 				return nil, kerr
 			}
@@ -151,32 +190,44 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 			}
 			data = dec
 		}
+		completedSegBytes.Add(int64(len(data)))
+		completedSegs.Add(1)
 		return data, nil
 	}
 
-	emitProgress := func(force bool) {
-		now := time.Now()
-		if !force && now.Sub(lastEmit) < 80*time.Millisecond {
-			return
-		}
-		lastEmit = now
-		elapsed := now.Sub(started).Seconds()
-		var speed float64
-		if elapsed > 0.05 {
-			speed = float64(downloaded) / elapsed
+	// Real-time progress ticker: decoupled from sequential file writes so the UI reflects
+	// live network bytes and rolling ~2s instantaneous throughput across all concurrent workers.
+	type speedSample struct {
+		t time.Time
+		b int64
+	}
+	progDone := make(chan struct{})
+	var progStopOnce sync.Once
+	var progWG sync.WaitGroup
+	stopProgress := func() {
+		progStopOnce.Do(func() {
+			close(progDone)
+		})
+		progWG.Wait()
+	}
+	defer stopProgress()
+
+	emitLiveProgress := func(curBytes, doneSegs, doneBytes int64, speed float64) {
+		if curBytes < 0 {
+			curBytes = 0
 		}
 		var estTotal int64
 		if doneSegs > 0 && doneSegs < totalSegs {
-			estTotal = int64(float64(downloaded) * float64(totalSegs) / float64(doneSegs))
-			if estTotal < downloaded {
-				estTotal = downloaded
+			estTotal = initBytes.Load() + int64(float64(doneBytes)*float64(totalSegs)/float64(doneSegs))
+			if estTotal < curBytes {
+				estTotal = curBytes
 			}
-		} else if doneSegs >= totalSegs {
-			estTotal = downloaded
+		} else if doneSegs >= totalSegs && totalSegs > 0 {
+			estTotal = curBytes
 		}
 		entry.mu.Lock()
 		if entry.runSeq == seq {
-			entry.snap.BytesDownloaded = downloaded
+			entry.snap.BytesDownloaded = curBytes
 			entry.snap.TotalBytes = estTotal
 			entry.snap.SpeedBPS = speed
 			snap := entry.snap
@@ -187,19 +238,58 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 		}
 	}
 
+	progWG.Add(1)
+	go func() {
+		defer progWG.Done()
+		started := time.Now()
+		samples := []speedSample{{t: started, b: 0}}
+		ticker := time.NewTicker(hlsProgressInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-progDone:
+				return
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				cur := liveBytes.Load()
+				if cur < 0 {
+					cur = 0
+				}
+				samples = append(samples, speedSample{t: now, b: cur})
+				cutoff := now.Add(-hlsSpeedWindow)
+				trimIdx := 0
+				for trimIdx+1 < len(samples) && samples[trimIdx+1].t.Before(cutoff) {
+					trimIdx++
+				}
+				if trimIdx > 0 {
+					samples = samples[trimIdx:]
+				}
+				ref := samples[0]
+				var speed float64
+				if dt := now.Sub(ref.t).Seconds(); dt > 0.05 {
+					if db := cur - ref.b; db > 0 {
+						speed = float64(db) / dt
+					}
+				}
+				emitLiveProgress(cur, completedSegs.Load(), completedSegBytes.Load(), speed)
+			}
+		}
+	}()
+
 	// Optional fMP4 initialization segment (#EXT-X-MAP).
 	var initData []byte
 	if pl.InitURI != "" {
-		initData, _, err = m.fetchHLSBytes(ctx, pl.InitURI, hlsMaxSegmentSz, pl.InitByteRangeStart, pl.InitByteRangeLen)
+		initData, _, err = m.fetchHLSBytes(ctx, pl.InitURI, hlsMaxSegmentSz, pl.InitByteRangeStart, pl.InitByteRangeLen, addLiveBytes)
 		if err != nil {
 			return 0, finalPath, fmt.Errorf("下载 HLS 初始化分片失败: %w", err)
 		}
-		downloaded += int64(len(initData))
-		emitProgress(true)
+		initBytes.Store(int64(len(initData)))
 	}
 
-	// Ordered sliding-window consumer: downloads up to hlsWorkers segments in parallel while
-	// processing them strictly in sequence so RAM stays bounded even for multi-hour streams.
+	// Ordered sliding-window consumer: downloads segments in parallel across HTTP/1.1 workers
+	// while consuming them strictly in sequence with bounded memory backpressure.
 	type modeKind int
 	const (
 		modeUndecided modeKind = iota
@@ -285,28 +375,26 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 		return nil
 	}
 
-	if err := runOrderedHLSStream(ctx, pl.Segments, fetchSegmentData, func(idx int, data []byte) error {
-		downloaded += int64(len(data))
-		doneSegs++
-		emitProgress(false)
-		return consumeVideoSeg(idx, data)
-	}); err != nil {
+	workers := m.getHLSWorkers()
+	if err := runOrderedHLSStream(ctx, workers, pl.Segments, fetchSegmentData, consumeVideoSeg); err != nil {
 		return 0, finalPath, err
 	}
 
 	// If a separate audio rendition was listed in the HLS master playlist, pull it into the remuxer too.
 	if audioPL != nil && mode == modeTSRemux && remuxer != nil {
-		if err := runOrderedHLSStream(ctx, audioPL.Segments, fetchSegmentData, func(_ int, data []byte) error {
-			downloaded += int64(len(data))
-			doneSegs++
-			emitProgress(false)
+		if err := runOrderedHLSStream(ctx, workers, audioPL.Segments, fetchSegmentData, func(_ int, data []byte) error {
 			return remuxer.FeedAudioTS(data)
 		}); err != nil {
 			return 0, finalPath, err
 		}
 	}
 
-	emitProgress(true)
+	stopProgress()
+	downloaded := liveBytes.Load()
+	if downloaded <= 0 {
+		downloaded = initBytes.Load() + completedSegBytes.Load()
+	}
+	emitLiveProgress(downloaded, totalSegs, completedSegBytes.Load(), 0)
 
 	switch mode {
 	case modeFMP4:
@@ -327,8 +415,11 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 
 	case modeTSRemux:
 		m.setJobMuxing(entry, seq)
-		written, err := remuxer.Finalize(finalPath)
+		written, err := remuxer.Finalize(ctx, finalPath)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return 0, finalPath, ctx.Err()
+			}
 			return 0, finalPath, fmt.Errorf("无损封装 MP4 失败: %w", err)
 		}
 		return written, finalPath, nil
@@ -358,6 +449,9 @@ func (m *Manager) downloadHLS(ctx context.Context, entry *jobEntry, seq uint64, 
 					return info.Size(), finalPath, nil
 				}
 				return downloaded, finalPath, nil
+			}
+			if ctx.Err() != nil {
+				return 0, finalPath, ctx.Err()
 			}
 		}
 
@@ -399,6 +493,7 @@ func (m *Manager) setJobMuxing(entry *jobEntry, seq uint64) {
 
 func runOrderedHLSStream(
 	ctx context.Context,
+	maxWorkers int,
 	segments []hlsSegment,
 	fetchFn func(context.Context, hlsSegment) ([]byte, error),
 	consumeFn func(idx int, data []byte) error,
@@ -406,11 +501,18 @@ func runOrderedHLSStream(
 	if len(segments) == 0 {
 		return nil
 	}
-	workers := hlsWorkers
+	workers := maxWorkers
+	if workers <= 0 {
+		workers = hlsDefaultWorkers
+	}
+	if workers > hlsMaxWorkers {
+		workers = hlsMaxWorkers
+	}
 	if len(segments) < workers {
 		workers = len(segments)
 	}
 	windowCap := workers * 2
+	maxPendingBytes := int64(workers) * (8 << 20) // ~96 MB desktop / ~48 MB mobile soft cap
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -442,19 +544,22 @@ func runOrderedHLSStream(
 		}()
 	}
 
-	// Producer feeds indices up to windowCap ahead of consumer to cap in-flight RAM.
+	pending := make(map[int][]byte, windowCap)
+	var pendingBytes int64
 	nextDispatch := 0
-	dispatch := func() {
-		for nextDispatch < len(segments) && nextDispatch-0 < windowCap {
+	nextConsume := 0
+	var firstErr error
+
+	dispatchMore := func() {
+		for nextDispatch < len(segments) && (nextDispatch-nextConsume) < windowCap {
+			if pendingBytes >= maxPendingBytes && nextDispatch > nextConsume {
+				break
+			}
 			jobs <- nextDispatch
 			nextDispatch++
 		}
 	}
-	dispatch()
-
-	pending := make(map[int][]byte, windowCap)
-	nextConsume := 0
-	var firstErr error
+	dispatchMore()
 
 	for nextConsume < len(segments) {
 		select {
@@ -468,38 +573,66 @@ func runOrderedHLSStream(
 				goto shutdown
 			}
 			pending[res.idx] = res.data
+			pendingBytes += int64(len(res.data))
 			for {
 				data, ok := pending[nextConsume]
 				if !ok {
 					break
 				}
 				delete(pending, nextConsume)
+				pendingBytes -= int64(len(data))
 				if err := consumeFn(nextConsume, data); err != nil {
 					firstErr = err
 					cancel()
 					goto shutdown
 				}
 				nextConsume++
-				if nextDispatch < len(segments) && (nextDispatch-nextConsume) < windowCap {
-					jobs <- nextDispatch
-					nextDispatch++
-				}
 			}
+			dispatchMore()
 		}
 	}
 
+	if firstErr == nil && nextConsume != len(segments) {
+		firstErr = fmt.Errorf("HLS 分片下载不完整（已完成 %d/%d）", nextConsume, len(segments))
+	}
+
 shutdown:
+	cancel()
 	close(jobs)
 	wg.Wait()
 	return firstErr
 }
 
-func (m *Manager) fetchHLSBytes(ctx context.Context, rawURL string, maxBytes int64, rangeStart, rangeLen int64) ([]byte, string, error) {
+func (m *Manager) fetchHLSBytes(
+	ctx context.Context,
+	rawURL string,
+	maxBytes int64,
+	rangeStart, rangeLen int64,
+	onBytes func(delta int64),
+) ([]byte, string, error) {
 	parsedURL, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsedURL.Host == "" {
 		return nil, "", fmt.Errorf("无效的 HLS 地址: %s", rawURL)
 	}
 	host := parsedURL.Hostname()
+	client := m.getHLSClient()
+	stallTimeout := m.getHLSStallTimeout()
+
+	tickInterval := stallTimeout / 5
+	if tickInterval < 20*time.Millisecond {
+		tickInterval = 20 * time.Millisecond
+	}
+	if tickInterval > time.Second {
+		tickInterval = time.Second
+	}
+
+	baseBackoff := 500 * time.Millisecond
+	if stallTimeout < time.Second {
+		baseBackoff = stallTimeout / 4
+		if baseBackoff < 10*time.Millisecond {
+			baseBackoff = 10 * time.Millisecond
+		}
+	}
 
 	var lastErr error
 	for attempt := 0; attempt < hlsMaxRetries; attempt++ {
@@ -507,53 +640,144 @@ func (m *Manager) fetchHLSBytes(ctx context.Context, rawURL string, maxBytes int
 			return nil, "", ctx.Err()
 		}
 		if attempt > 0 {
-			delay := time.Duration(attempt) * 250 * time.Millisecond
+			delay := baseBackoff << uint(attempt-1)
+			if delay > hlsMaxRetryBackoff {
+				delay = hlsMaxRetryBackoff
+			}
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return nil, "", ctx.Err()
-			case <-time.After(delay):
+			case <-timer.C:
 			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
+		attemptCtx, attemptCancel := context.WithCancel(ctx)
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, parsedURL.String(), nil)
 		if err != nil {
+			attemptCancel()
 			return nil, "", err
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+		req.Header.Set("User-Agent", hlsBrowserUA)
+		req.Header.Set("Accept", "*/*")
+		req.Header.Set("Origin", "https://x.com")
+		req.Header.Set("Referer", "https://x.com/")
 		if rangeLen > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rangeStart, rangeStart+rangeLen-1))
 		}
+		// Force a fresh TCP socket on retries so a poisoned keep-alive/proxy tunnel is never reused.
+		if attempt > 0 {
+			req.Close = true
+		}
 
-		resp, err := m.httpClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			attemptCancel()
+			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
 			}
 			lastErr = twitter.FormatBroadcastNetworkError(host, fmt.Errorf("拉取 HLS 数据失败: %w", err))
 			continue
 		}
 
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			if errors.Is(readErr, context.Canceled) || ctx.Err() != nil {
-				return nil, "", ctx.Err()
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			_ = resp.Body.Close()
+			attemptCancel()
+			lastErr = fmt.Errorf("HLS 服务器返回 HTTP %d（%s）", resp.StatusCode, host)
+			if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+				break // non-retryable
 			}
-			lastErr = twitter.FormatBroadcastNetworkError(host, fmt.Errorf("读取 HLS 分片中断: %w", readErr))
 			continue
 		}
 
-		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
-			finalURL := parsedURL.String()
-			if resp.Request != nil && resp.Request.URL != nil {
-				finalURL = resp.Request.URL.String()
+		var (
+			lastDataNano atomic.Int64
+			stalled      atomic.Bool
+			doneRead     = make(chan struct{})
+			watchWG      sync.WaitGroup
+		)
+		lastDataNano.Store(time.Now().UnixNano())
+
+		watchWG.Add(1)
+		go func() {
+			defer watchWG.Done()
+			ticker := time.NewTicker(tickInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-doneRead:
+					return
+				case <-ctx.Done():
+					attemptCancel()
+					return
+				case now := <-ticker.C:
+					if time.Duration(now.UnixNano()-lastDataNano.Load()) > stallTimeout {
+						stalled.Store(true)
+						attemptCancel()
+						return
+					}
+				}
 			}
-			return body, finalURL, nil
+		}()
+
+		var buf bytes.Buffer
+		if resp.ContentLength > 0 && resp.ContentLength <= maxBytes {
+			buf.Grow(int(resp.ContentLength))
 		}
-		lastErr = fmt.Errorf("HLS 服务器返回 HTTP %d（%s）", resp.StatusCode, host)
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-			break // non-retryable
+		tmp := make([]byte, hlsReadBufSize)
+		lr := io.LimitReader(resp.Body, maxBytes)
+		var (
+			attemptBytes int64
+			readErr      error
+		)
+		for {
+			n, rerr := lr.Read(tmp)
+			if n > 0 {
+				lastDataNano.Store(time.Now().UnixNano())
+				buf.Write(tmp[:n])
+				attemptBytes += int64(n)
+				if onBytes != nil {
+					onBytes(int64(n))
+				}
+			}
+			if rerr != nil {
+				if rerr != io.EOF {
+					readErr = rerr
+				}
+				break
+			}
 		}
+
+		close(doneRead)
+		watchWG.Wait()
+		_ = resp.Body.Close()
+		attemptCancel()
+
+		if readErr == nil && resp.ContentLength > 0 && resp.ContentLength <= maxBytes && int64(buf.Len()) < resp.ContentLength {
+			readErr = io.ErrUnexpectedEOF
+		}
+
+		if readErr != nil {
+			if onBytes != nil && attemptBytes > 0 {
+				onBytes(-attemptBytes)
+			}
+			if ctx.Err() != nil {
+				return nil, "", ctx.Err()
+			}
+			if stalled.Load() {
+				lastErr = twitter.FormatBroadcastNetworkError(host, fmt.Errorf("读取 HLS 分片停滞超时（超过 %v 无数据）", stallTimeout))
+			} else {
+				lastErr = twitter.FormatBroadcastNetworkError(host, fmt.Errorf("读取 HLS 分片中断: %w", readErr))
+			}
+			continue
+		}
+
+		finalURL := parsedURL.String()
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalURL = resp.Request.URL.String()
+		}
+		return buf.Bytes(), finalURL, nil
 	}
 	return nil, "", lastErr
 }

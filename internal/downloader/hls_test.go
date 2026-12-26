@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,5 +291,211 @@ seg1.m4s
 	if !bytes.Equal(got, want) {
 		t.Fatalf("concatenated decrypted fMP4 mismatch: len=%d want=%d", len(got), len(want))
 	}
-	_ = context.Background()
+}
+
+// TestHLSStallWatchdogRecoveryAndFreshRetry simulates the exact real-world Fastly/proxy failure
+// mode where a segment streams partial bytes and then stalls forever on a half-dead connection.
+// Verifies the stall watchdog aborts the stalled read, rolls back discarded partial bytes,
+// retries on a fresh connection with browser headers, and produces a byte-exact output file.
+func TestHLSStallWatchdogRecoveryAndFreshRetry(t *testing.T) {
+	initChunk := append([]byte{0x00, 0x00, 0x00, 0x10}, []byte("ftypisom0000")...)
+	makeSeg := func(tag byte) []byte {
+		b := bytes.Repeat([]byte{tag}, 64*1024)
+		copy(b[:8], []byte{0x00, 0x00, 0x00, 0x10, 'm', 'o', 'o', 'f'})
+		return b
+	}
+	segData := [][]byte{makeSeg('A'), makeSeg('B'), makeSeg('C'), makeSeg('D')}
+
+	var seg1Attempts atomic.Int32
+	var sawOriginHeader atomic.Bool
+	var sawRetryClose atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") == "https://x.com" && r.Header.Get("Referer") == "https://x.com/" {
+			sawOriginHeader.Store(true)
+		}
+		switch r.URL.Path {
+		case "/playlist.m3u8":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = fmt.Fprint(w, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI=\"init.mp4\"\n"+
+				"#EXTINF:4.0,\nseg0.m4s\n#EXTINF:4.0,\nseg1.m4s\n#EXTINF:4.0,\nseg2.m4s\n#EXTINF:4.0,\nseg3.m4s\n#EXT-X-ENDLIST\n")
+		case "/init.mp4":
+			_, _ = w.Write(initChunk)
+		case "/seg0.m4s":
+			_, _ = w.Write(segData[0])
+		case "/seg1.m4s":
+			attempt := seg1Attempts.Add(1)
+			if attempt == 1 {
+				// Stream partial bytes and then stall indefinitely until watchdog aborts us.
+				w.Header().Set("Content-Length", strconv.Itoa(len(segData[1])))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(segData[1][:8192])
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+				return
+			}
+			if strings.EqualFold(r.Header.Get("Connection"), "close") {
+				sawRetryClose.Store(true)
+			}
+			_, _ = w.Write(segData[1])
+		case "/seg2.m4s":
+			_, _ = w.Write(segData[2])
+		case "/seg3.m4s":
+			_, _ = w.Write(segData[3])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	outDir := t.TempDir()
+	doneCh := make(chan Snapshot, 4)
+	mgr := NewManager(
+		WithAllowInsecureHTTP(true),
+		WithHLSConcurrency(4),
+		WithHLSStallTimeout(220*time.Millisecond),
+		WithOnUpdate(func(s Snapshot) {
+			if s.Status == StatusDone || s.Status == StatusFailed || s.Status == StatusCanceled {
+				doneCh <- s
+			}
+		}),
+	)
+	defer mgr.Close()
+
+	mgr.Enqueue(Request{
+		TweetID:      "2PORONnBBLPAPO",
+		AuthorHandle: "rute_la_belle",
+		MediaIndex:   1,
+		MediaType:    twitter.MediaVideo,
+		MediaURL:     srv.URL + "/playlist.m3u8",
+		Container:    "m3u8",
+		OutputDir:    outDir,
+	})
+
+	var final Snapshot
+	select {
+	case final = <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HLS download deadlocked on stalled segment instead of recovering via watchdog")
+	}
+	if final.Status != StatusDone {
+		t.Fatalf("expected StatusDone after stall recovery, got status=%s err=%s", final.Status, final.Error)
+	}
+	if seg1Attempts.Load() < 2 {
+		t.Fatalf("expected seg1 to be retried after stall, attempts=%d", seg1Attempts.Load())
+	}
+	if !sawOriginHeader.Load() {
+		t.Fatal("expected browser Origin/Referer headers on HLS segment requests")
+	}
+	if !sawRetryClose.Load() {
+		t.Fatal("expected Connection: close on retry attempt to dodge poisoned keep-alive sockets")
+	}
+
+	got, err := os.ReadFile(final.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Join([][]byte{initChunk, segData[0], segData[1], segData[2], segData[3]}, nil)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("recovered output mismatch: len=%d want=%d", len(got), len(want))
+	}
+}
+
+// TestHLSInstantCancelDuringStalledSegments verifies canceling a stalled HLS download
+// aborts all active workers and transitions to StatusCanceled within 500ms.
+func TestHLSInstantCancelDuringStalledSegments(t *testing.T) {
+	var inFlight atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/playlist.m3u8" {
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			var b strings.Builder
+			b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n")
+			for i := 0; i < 8; i++ {
+				fmt.Fprintf(&b, "#EXTINF:4.0,\nseg%d.ts\n", i)
+			}
+			b.WriteString("#EXT-X-ENDLIST\n")
+			_, _ = w.Write([]byte(b.String()))
+			return
+		}
+		// Send response headers + 1 KB then stall until client cancels.
+		inFlight.Add(1)
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte{'X'}, 1024))
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	outDir := t.TempDir()
+	doneCh := make(chan Snapshot, 4)
+	mgr := NewManager(
+		WithAllowInsecureHTTP(true),
+		WithHLSConcurrency(6),
+		WithHLSStallTimeout(10*time.Second),
+		WithOnUpdate(func(s Snapshot) {
+			if s.Status == StatusDone || s.Status == StatusFailed || s.Status == StatusCanceled {
+				doneCh <- s
+			}
+		}),
+	)
+	defer mgr.Close()
+
+	snap := mgr.Enqueue(Request{
+		TweetID:      "cancel_test",
+		AuthorHandle: "host",
+		MediaIndex:   1,
+		MediaType:    twitter.MediaVideo,
+		MediaURL:     srv.URL + "/playlist.m3u8",
+		Container:    "m3u8",
+		OutputDir:    outDir,
+	})
+
+	// Wait until workers are actively blocked inside segment reads.
+	deadline := time.Now().Add(2 * time.Second)
+	for inFlight.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if inFlight.Load() == 0 {
+		t.Fatal("workers never reached segment handlers")
+	}
+
+	cancelStart := time.Now()
+	mgr.Cancel(snap.ID)
+
+	select {
+	case final := <-doneCh:
+		if final.Status != StatusCanceled {
+			t.Fatalf("expected StatusCanceled, got %s (err=%s)", final.Status, final.Error)
+		}
+		if elapsed := time.Since(cancelStart); elapsed > 600*time.Millisecond {
+			t.Fatalf("cancel took too long: %v (want < 600ms)", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for canceled HLS job to terminate")
+	}
+}
+
+func TestTSToMP4FinalizeRespectsContextCancel(t *testing.T) {
+	tmpDir := t.TempDir()
+	rm, err := newTSToMP4Remuxer(filepath.Join(tmpDir, "test.mdat.tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	outPath := filepath.Join(tmpDir, "out.mp4")
+	if _, err := rm.Finalize(ctx, outPath); err != context.Canceled {
+		t.Fatalf("expected context.Canceled from Finalize with canceled ctx, got %v", err)
+	}
+	if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no output file on canceled Finalize, statErr=%v", statErr)
+	}
 }

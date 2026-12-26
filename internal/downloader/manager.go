@@ -131,6 +131,36 @@ func WithHTTPClient(c *http.Client) Option {
 	}
 }
 
+// WithHLSHTTPClient overrides the HTTP client dedicated to HLS (.m3u8/.ts/.m4s) downloads.
+// Production callers should pass an HTTP/1.1-forced client (e.g. ProxyRouter.NewHLSHTTPClient)
+// so concurrent segment workers do not suffer HTTP/2 single-connection head-of-line blocking.
+func WithHLSHTTPClient(c *http.Client) Option {
+	return func(m *Manager) {
+		if c != nil {
+			m.hlsHTTPClient = c
+		}
+	}
+}
+
+// WithHLSConcurrency sets the number of concurrent segment workers per HLS download job.
+func WithHLSConcurrency(n int) Option {
+	return func(m *Manager) {
+		if n > 0 {
+			m.hlsConcurrency = n
+		}
+	}
+}
+
+// WithHLSStallTimeout sets the per-segment no-data read timeout before the stall watchdog
+// aborts and retries on a fresh connection.
+func WithHLSStallTimeout(d time.Duration) Option {
+	return func(m *Manager) {
+		if d > 0 {
+			m.hlsStallTimeout = d
+		}
+	}
+}
+
 // WithGIFConverter overrides the GIF converter used for MP4 -> GIF conversion.
 func WithGIFConverter(conv GIFConverter) Option {
 	return func(m *Manager) {
@@ -172,11 +202,14 @@ type jobEntry struct {
 
 // Manager runs concurrent media downloads and optional GIF conversions with real-time progress.
 type Manager struct {
-	httpClient    *http.Client
-	gifConv       GIFConverter
-	concurrency   int
-	allowInsecure bool
-	onUpdate      func(Snapshot)
+	httpClient      *http.Client
+	hlsHTTPClient   *http.Client
+	hlsConcurrency  int
+	hlsStallTimeout time.Duration
+	gifConv         GIFConverter
+	concurrency     int
+	allowInsecure   bool
+	onUpdate        func(Snapshot)
 
 	mu      sync.Mutex
 	jobs    map[string]*jobEntry
@@ -201,11 +234,13 @@ func NewManager(opts ...Option) *Manager {
 				MaxIdleConnsPerHost:   8,
 			},
 		},
-		gifConv:     gifconv.NewConverter(),
-		concurrency: 3,
-		jobs:        make(map[string]*jobEntry),
-		baseCtx:     ctx,
-		stopAll:     cancel,
+		hlsConcurrency:  hlsDefaultWorkers,
+		hlsStallTimeout: hlsDefaultStallTimeout,
+		gifConv:         gifconv.NewConverter(),
+		concurrency:     3,
+		jobs:            make(map[string]*jobEntry),
+		baseCtx:         ctx,
+		stopAll:         cancel,
 	}
 	for _, opt := range opts {
 		if opt != nil {

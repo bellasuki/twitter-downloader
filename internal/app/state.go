@@ -216,6 +216,8 @@ type App struct {
 	dlManager         *downloader.Manager
 	gifConv           *gifconv.Converter
 	proxyRouter       *netutil.ProxyRouter
+	hlsClient         *http.Client
+	previewClient     *http.Client
 	cfgStore          *config.Store
 	loadThumb         ThumbnailLoader
 	loadPreviewImg    ThumbnailLoader
@@ -374,10 +376,19 @@ func New(opts Options) *App {
 		}
 	}
 
+	hlsClient := proxyRouter.NewHLSHTTPClient()
+	previewClient := proxyRouter.NewHTTPClient(0)
+
 	dlManager := opts.Downloader
 	if dlManager == nil {
+		hlsWorkers := 12
+		if opts.Platform.IsMobile {
+			hlsWorkers = 6
+		}
 		dlManager = downloader.NewManager(
 			downloader.WithHTTPClient(proxyRouter.NewHTTPClient(0)),
+			downloader.WithHLSHTTPClient(hlsClient),
+			downloader.WithHLSConcurrency(hlsWorkers),
 			downloader.WithGIFConverter(gifConverter),
 			downloader.WithConcurrency(parseConcurrency(saved.Concurrency)),
 		)
@@ -387,7 +398,7 @@ func New(opts Options) *App {
 	if tr, ok := thumbClient.Transport.(http.RoundTripper); ok && tr != nil {
 		thumbClient.Transport = userAgentRoundTripper{
 			base: tr,
-			ua:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.1.5",
+			ua:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) XFlow/2.3.3",
 		}
 	}
 
@@ -437,6 +448,8 @@ func New(opts Options) *App {
 		dlManager:         dlManager,
 		gifConv:           gifConverter,
 		proxyRouter:       proxyRouter,
+		hlsClient:         hlsClient,
+		previewClient:     previewClient,
 		cfgStore:          cfgStore,
 		loadThumb:         loadThumb,
 		loadPreviewImg:    loadPreviewImg,

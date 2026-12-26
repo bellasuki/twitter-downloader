@@ -271,7 +271,15 @@ func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) 
 		entryPath = prefix + ".m3u8"
 	}
 	relayPath := prefix + "/proxy"
-	client := a.proxyRouter.NewHTTPClient(0)
+	client := a.previewClient
+	if isHLS {
+		client = a.hlsClient
+		if client == nil {
+			client = a.proxyRouter.NewHLSHTTPClient()
+		}
+	} else if client == nil {
+		client = a.proxyRouter.NewHTTPClient(0)
+	}
 
 	serveTarget := func(w http.ResponseWriter, r *http.Request, upstream string) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -283,7 +291,11 @@ func (a *App) startPreviewStreamProxy(targetURL string) (string, func(), error) 
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		if isHLS {
+			req.Header.Set("Origin", "https://x.com")
+			req.Header.Set("Referer", "https://x.com/")
+		}
 		if rng := r.Header.Get("Range"); rng != "" {
 			req.Header.Set("Range", rng)
 		}

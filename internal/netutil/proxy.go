@@ -1,6 +1,7 @@
 package netutil
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -198,6 +199,38 @@ func (r *ProxyRouter) NewHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: tr,
 		Timeout:   timeout,
+	}
+}
+
+// NewHLSHTTPClient creates an *http.Client dedicated to concurrent HLS (.m3u8/.ts/.m4s)
+// segment downloads. It explicitly disables HTTP/2 multiplexing so each worker uses an
+// independent HTTP/1.1 connection (preventing single-connection head-of-line stalls over
+// proxies/CDNs), while remaining registered with ProxyRouter for live proxy switching.
+func (r *ProxyRouter) NewHLSHTTPClient() *http.Client {
+	tr := &http.Transport{
+		Proxy: r.ProxyForRequest,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 15 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   24,
+		MaxConnsPerHost:       24,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
+	r.mu.Lock()
+	r.transports = append(r.transports, tr)
+	r.mu.Unlock()
+
+	return &http.Client{
+		Transport: tr,
+		Timeout:   0, // Managed by per-attempt stall watchdog and job context.
 	}
 }
 

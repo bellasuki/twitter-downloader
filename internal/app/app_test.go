@@ -2026,7 +2026,7 @@ func TestMobileMaterial3LayoutAndAndroidWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleSheet(tt)
-	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.3.2 · Material Design 3") {
+	if !tt.HasText("Android MediaStore 分区存储已启用") || !tt.HasText("XFlow v2.3.3 · Material Design 3") {
 		t.Fatalf("mobile settings sheet missing Android standards sections: %q", tt.Texts())
 	}
 	if err := tt.Click("浅色模式"); err != nil {

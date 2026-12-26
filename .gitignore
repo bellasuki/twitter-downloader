@@ -1,3 +1,8 @@
 /build/
 /.mygo/
 mygo_windows_*.syso
+*.jks
+*.keystore
+*.p12
+signing.env
+

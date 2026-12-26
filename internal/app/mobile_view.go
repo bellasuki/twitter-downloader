@@ -2233,7 +2233,7 @@ func (a *App) mobileSettingsSheet() {
 					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(4, 16)).Children(func() {
-						ui.Text("XFlow v2.3.2 · Material Design 3").Style(styleMetaText)
+						ui.Text("XFlow v2.3.3 · Material Design 3").Style(styleMetaText)
 					})
 				})
 			})

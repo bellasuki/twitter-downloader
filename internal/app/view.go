@@ -157,7 +157,7 @@ func (a *App) customTitleBar() {
 				ui.Icon(iconBrand).Style(s.Width(15), s.Height(15), s.TextColor(colorOnBrand))
 			})
 			ui.Text("XFlow").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-			ui.Text("v2.3.2").Style(stylePill, s.Background(colorSubtle), s.TextColor(colorMutedFg))
+			ui.Text("v2.3.3").Style(stylePill, s.Background(colorSubtle), s.TextColor(colorMutedFg))
 		})
 
 		// Primary view navigation pills inside a Yurui Ink segmented container.

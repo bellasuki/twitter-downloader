@@ -3,6 +3,7 @@ package downloader
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -605,7 +606,12 @@ func (r *tsToMP4Remuxer) ingestADTS(payload []byte, pts90k int64) error {
 }
 
 // Finalize writes the faststart MP4 file (ftyp + moov + mdat) to outPath.
-func (r *tsToMP4Remuxer) Finalize(outPath string) (int64, error) {
+// It checks ctx cancellation periodically while copying the mdat payload so large
+// multi-GB remuxes abort promptly if the user cancels the job.
+func (r *tsToMP4Remuxer) Finalize(ctx context.Context, outPath string) (int64, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
 	if err := r.FlushFinalPES(); err != nil {
 		return 0, err
 	}
@@ -748,7 +754,7 @@ func (r *tsToMP4Remuxer) Finalize(outPath string) (int64, error) {
 	if _, err := r.mdatFile.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
-	if _, err := io.Copy(bw, r.mdatFile); err != nil {
+	if err := copyWithContext(ctx, bw, r.mdatFile); err != nil {
 		return 0, err
 	}
 	if err := bw.Flush(); err != nil {
@@ -762,6 +768,27 @@ func (r *tsToMP4Remuxer) Finalize(outPath string) (int64, error) {
 	}
 	cleaned = true
 	return int64(len(ftyp)) + int64(len(moovFinal)) + mdatHdrLen + r.mdatPos, nil
+}
+
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) error {
+	buf := make([]byte, 256*1024)
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return nil
+			}
+			return rerr
+		}
+	}
 }
 
 func normalizeVideoTimings(samples []mp4Sample) (durs []uint32, ctos []int32, hasCTTS, hasNegCTO bool, totalDur uint64) {
@@ -999,6 +1026,20 @@ func buildTkhdBox(trackID uint32, duration uint64, width, height int, isAudio bo
 func buildEdtsBox(delay90k int64, mediaDur90k uint64) []byte {
 	var b bytes.Buffer
 	_ = binary.Write(&b, binary.BigEndian, uint32(2)) // 2 entries: empty delay + media playback
+	useV1 := delay90k > 0xFFFFFFFF || mediaDur90k > 0xFFFFFFFF
+	if useV1 {
+		// Entry 1: empty edit of delay90k
+		_ = binary.Write(&b, binary.BigEndian, uint64(delay90k))
+		_ = binary.Write(&b, binary.BigEndian, int64(-1))
+		_ = binary.Write(&b, binary.BigEndian, uint16(1))
+		_ = binary.Write(&b, binary.BigEndian, uint16(0))
+		// Entry 2: play full track from media_time=0
+		_ = binary.Write(&b, binary.BigEndian, mediaDur90k)
+		_ = binary.Write(&b, binary.BigEndian, int64(0))
+		_ = binary.Write(&b, binary.BigEndian, uint16(1))
+		_ = binary.Write(&b, binary.BigEndian, uint16(0))
+		return wrapBox("edts", wrapFullBox("elst", 1, 0, b.Bytes()))
+	}
 	// Entry 1: empty edit of delay90k
 	_ = binary.Write(&b, binary.BigEndian, uint32(delay90k))
 	_ = binary.Write(&b, binary.BigEndian, int32(-1))

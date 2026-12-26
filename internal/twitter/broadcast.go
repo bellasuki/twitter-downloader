@@ -3,6 +3,7 @@ package twitter
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -105,12 +106,68 @@ func looksLikeBroadcastMap(m map[string]any) bool {
 	return hasID && hasState
 }
 
+// normalizeBroadcastID selects the cleanest public broadcast ID from GraphQL/Periscope
+// fields, preferring explicit broadcast_id / rest_id / URL fallbackID over Base64 Relay
+// node IDs (e.g. "QnJvYWRjYXN0OjJQT1JPTm5CQkxQQVBP" -> "2PORONnBBLPAPO").
+func normalizeBroadcastID(candidates ...string) string {
+	var firstRaw string
+	for _, raw := range candidates {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if decoded, ok := decodeRelayBroadcastID(s); ok {
+			return decoded
+		}
+		if firstRaw == "" {
+			firstRaw = s
+		}
+		return s
+	}
+	return firstRaw
+}
+
+func decodeRelayBroadcastID(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 12 {
+		return "", false
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		dec, err := enc.DecodeString(s)
+		if err != nil {
+			continue
+		}
+		text := string(dec)
+		for _, prefix := range []string{"Broadcast:", "broadcast:", "Broadcast_"} {
+			if strings.HasPrefix(text, prefix) {
+				id := strings.TrimSpace(strings.TrimPrefix(text, prefix))
+				if id != "" && isSafeBroadcastID(id) {
+					return id, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func isSafeBroadcastID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func parseBroadcastMap(b map[string]any, fallbackID string) *BroadcastInfo {
 	info := &BroadcastInfo{
-		BroadcastID: firstNonEmpty(
-			asString(b["id"]),
+		BroadcastID: normalizeBroadcastID(
 			asString(b["broadcast_id"]),
 			asString(b["rest_id"]),
+			asString(b["id"]),
 			fallbackID,
 		),
 		MediaKey: firstNonEmpty(
@@ -432,6 +489,8 @@ func ResolveHLSVariants(ctx context.Context, client *http.Client, masterURL stri
 		return nil, err
 	}
 	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Origin", "https://x.com")
+	req.Header.Set("Referer", "https://x.com/")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -469,7 +528,7 @@ func BuildBroadcastTweet(info *BroadcastInfo, variants []Variant, source string)
 	if info == nil {
 		info = &BroadcastInfo{}
 	}
-	bID := strings.TrimSpace(info.BroadcastID)
+	bID := normalizeBroadcastID(info.BroadcastID)
 	if bID == "" {
 		bID = "broadcast"
 	}
@@ -541,10 +600,13 @@ func ResolveBroadcastPublic(ctx context.Context, client *http.Client, broadcastI
 
 func resolveBroadcastPublicWithBase(ctx context.Context, client *http.Client, baseURL, broadcastID string) (*Tweet, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = &http.Client{Timeout: 10 * time.Second}
 	}
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 6*time.Second)
+	defer cancelProbe()
+
 	endpoint := strings.TrimRight(baseURL, "/") + "/api/v2/accessVideoPublic?broadcast_id=" + url.QueryEscape(broadcastID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -252,3 +252,50 @@ func TestGraphQLBroadcastCardAndURLExtraction(t *testing.T) {
 		t.Fatalf("expected referenced broadcast ref from entities.urls, got %+v", tw.ReferencedTweetRefs)
 	}
 }
+
+func TestParseBroadcastQueryDecodesRelayNodeID(t *testing.T) {
+	// Real X GraphQL BroadcastQuery returns Base64 Relay Node ID "Broadcast:2PORONnBBLPAPO" in "id".
+	queryJSON := []byte(`{
+		"data": {
+			"broadcast": {
+				"id": "QnJvYWRjYXN0OjJQT1JPTm5CQkxQQVBP",
+				"media_key": "28_2004512345678901234",
+				"state": "ENDED",
+				"available_for_replay": true,
+				"username": "rute_la_belle"
+			}
+		}
+	}`)
+
+	// Even without fallbackID, Base64 Relay ID must decode cleanly to "2PORONnBBLPAPO".
+	info, err := ParseBroadcastQueryJSON(queryJSON, "")
+	if err != nil {
+		t.Fatalf("ParseBroadcastQueryJSON failed: %v", err)
+	}
+	if info.BroadcastID != "2PORONnBBLPAPO" {
+		t.Fatalf("BroadcastID = %q, want 2PORONnBBLPAPO", info.BroadcastID)
+	}
+
+	// Defense-in-depth: BuildBroadcastTweet also normalizes raw Relay IDs if populated directly.
+	tw := BuildBroadcastTweet(&BroadcastInfo{
+		BroadcastID: "QnJvYWRjYXN0OjJQT1JPTm5CQkxQQVBP",
+		Author:      Author{ScreenName: "rute_la_belle"},
+		PlaybackURL: "https://prod-fastly-p.video.pscp.tv/Transcoding/v1/hls/abc/master.m3u8",
+	}, nil, "X 登录态 · 直播回放")
+	if tw.ID != "broadcast_2PORONnBBLPAPO" || len(tw.Media) != 1 || tw.Media[0].TweetID != "2PORONnBBLPAPO" {
+		t.Fatalf("BuildBroadcastTweet did not normalize Relay ID: id=%q media=%+v", tw.ID, tw.Media)
+	}
+}
+
+func TestParseHLSMasterVariantsRootRelativePeriscopePaths(t *testing.T) {
+	masterURL := "https://prod-fastly-p.video.pscp.tv/Transcoding/v1/hls/abc/master_dynamic_1.m3u8?type=replay"
+	body := []byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\n/b/Transcoding/v1/hls/abc/playlist_1080p.m3u8?type=replay\n")
+	vars := ParseHLSMasterVariants(masterURL, body)
+	if len(vars) != 1 {
+		t.Fatalf("expected 1 variant, got %d", len(vars))
+	}
+	want := "https://prod-fastly-p.video.pscp.tv/b/Transcoding/v1/hls/abc/playlist_1080p.m3u8?type=replay"
+	if vars[0].URL != want {
+		t.Fatalf("root-relative HLS URL = %q, want %q", vars[0].URL, want)
+	}
+}
